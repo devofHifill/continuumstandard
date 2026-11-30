@@ -1,0 +1,233 @@
+# Continuum-Standard — Backend Plan & Tracker (Phase 1)
+
+Status: **✅ Plan approved 2026-11-24** (decisions in §2, record in §2a). No backend code until you give the go-ahead for B0.
+
+Sources:
+- `Continuum_Standard_Phase1_Master_Development_Scope.docx`: §2, §6, §8, §9, §13, §15 and §16
+- [docs/BACKEND_HANDOVER.md](docs/BACKEND_HANDOVER.md): the contract that the finished frontend expects
+
+Legend: ⬜ not started · 🟨 in progress · ✅ done · ⏸ blocked/waiting
+
+---
+
+## 1. Progress overview
+
+| Phase | Scope | Proves (scope gate) | Status | Done / Total |
+|---|---|---|---|---|
+| B0 | Decisions, project setup, environments, CI | §15 workflow | 🟨 | 1 / 8 (B0.8 in progress) |
+| B1 | Database schema, migrations, seed | §8 data model | ⬜ | 0 / 6 |
+| B2 | Authentication & sessions | §6.2 | ⬜ | 0 / 8 |
+| B3 | Accounts & facilities API + tenant scoping | Gate 3 | ⬜ | 0 / 7 |
+| B4 | Training content & learning API | Gate 4 | ⬜ | 0 / 8 |
+| B5 | Video hosting & media | §6.6, Gate 2 on real hosting | ⬜ | 0 / 6 |
+| B6 | Email, demo leads, website CMS | §6.1 | ⬜ | 0 / 6 |
+| B7 | Switch the frontend to the real API | End-to-end on staging (§5) | ⬜ | 0 / 6 |
+| B8 | Security & QA | §13.2, regression | ⬜ | 0 / 8 |
+| B9 | Production launch | Gate 5 | ⬜ | 0 / 7 |
+
+---
+
+## 2. Decisions to agree (proposed defaults)
+
+The scope's direction (§9) is a modular API, PostgreSQL, and AWS/Mux, to be "confirmed during discovery". Defaults were proposed and **approved as-is on 2026-11-24** — see the approval record in §2a.
+
+| ID | Decision | Proposed default | Why | Alternatives | Status |
+|---|---|---|---|---|---|
+| BD1 | Where the API lives | **Inside the existing Next.js app**, as REST route handlers under `/api/v1/*`, calling a separate domain/service layer | One codebase and one deploy. The service layer stays framework-free, so it can move to its own service later | Separate Node API (NestJS / Fastify); GraphQL | ✅ Agreed |
+| BD2 | Database | **PostgreSQL** (managed) | Named in scope §9; relational integrity, row-level security | MySQL; MongoDB (poor fit for relational data) | ✅ Agreed |
+| BD3 | Data access / migrations | **Drizzle ORM + drizzle-kit migrations** | Typed, close to SQL, works well with Postgres row-level security; migrations in git (§15) | Prisma (friendlier, weaker for RLS); raw SQL | ✅ Agreed |
+| BD4 | Authentication | **Own session auth**: opaque random token in an `httpOnly` `Secure` `SameSite=Lax` cookie, stored hashed in a `sessions` table; **argon2id** passwords | Invite-only accounts, no social login; a session can be revoked instantly on deactivation (handover §3) | Auth library (Auth.js, Better Auth); JWTs (hard to revoke) | ✅ Agreed |
+| BD5 | Tenant isolation | **Two layers:** every repository function takes the caller's scope; **plus Postgres row-level security** on facility-owned tables | Scope §8 asks for enforcement at the "server/API and database access layer" | App-layer checks only | ✅ Agreed |
+| BD6 | Hosting | **Vercel** (app) + **Neon** or **Supabase** (Postgres) — staging + production projects | Fast to set up, SSL included, preview deploys for client review | AWS (ECS / RDS): more control, more setup | ✅ Agreed — **needs client domain/hosting access** |
+| BD7 | Video | **Mux**: direct upload, HLS, signed playback, captions tracks | The frontend adapter already plays HLS; signed URLs restrict viewing to assigned learners | AWS MediaConvert + CloudFront (more work) | ✅ Agreed |
+| BD8 | File storage (thumbnails, captions) | **S3-compatible bucket** (Vercel Blob or S3) | Small files, public-read thumbnails, private captions if needed | Store in database (no) | ✅ Agreed |
+| BD9 | Email | **Postmark** or **Resend** (transactional only) | Invite, password reset, lead notification; good deliverability | AWS SES | ✅ Agreed |
+| BD10 | Website CMS (old D10) | **Decide after the client reviews the site.** Default: a small in-app "Site content" editor for the copy blocks the client changes often; the layout stays in code | Scope only asks for "basic CMS controls for routine updates" | Headless CMS (Sanity, Contentful); no CMS | ⏸ Waiting on client review |
+| BD11 | Validation | **Zod** schemas at every API boundary, shared with the forms | One source of truth for input rules (§13.2 validate/sanitize) | Hand-written checks | ✅ Agreed |
+| BD12 | Testing | **The 74 mock tests become a shared contract suite**, run against both `MockDataService` and the real API (against a test Postgres) | The mock was built to be the specification; one suite proves both behave the same | Write new API tests from scratch | ✅ Agreed |
+| BD13 | Bot / abuse protection | Rate limits on login, reset and demo-request endpoints, plus **Cloudflare Turnstile** on the public form | Public endpoints are the main attack surface | Honeypot only | ✅ Agreed |
+| BD14 | Monitoring | **Sentry** (errors) + uptime check + database backups with a **tested restore** | Scope §13.1: "backups and basic monitoring verified" | Hosting provider logs only | ✅ Agreed |
+
+
+### 2a. Approval record
+
+| Date | Approved by | What was approved | Not approved / still open |
+|---|---|---|---|
+| 2026-11-24 | Project lead, in chat ("approve defaults") | All proposed defaults **BD1–BD9 and BD11–BD14**, exactly as written in §2: API inside the Next.js app as a modular monolith (BD1); PostgreSQL (BD2); Drizzle ORM + migrations (BD3); own database sessions in an httpOnly cookie with argon2id passwords (BD4); two-layer tenant isolation — scoped repositories + Postgres row-level security (BD5); Vercel + Neon/Supabase hosting (BD6); Mux video (BD7); S3-compatible file storage (BD8); Postmark/Resend email (BD9); Zod validation (BD11); one contract test suite for mock and API (BD12); rate limits + Turnstile (BD13); Sentry + uptime + tested backups (BD14). Also the phase plan B0–B9 and task lists in §3 | **BD10** (website CMS) — waits for the client's site review. **BD6** — hosting needs the client's domain and account access. Choosing *between* the named options (Neon or Supabase, Postmark or Resend) is made during B0. **Coding** — not started; needs a separate go-ahead for B0 (CLAUDE.md rule) |
+
+Any later change to an approved decision gets a new row here and a change-log entry (§7).
+
+---
+
+## 3. Phases and tasks
+
+### B0 — Decisions, setup, environments, CI
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B0.1 | Agree decisions BD1–BD14 | ✅ | Approved 2026-11-24 except BD10 (waits for client) — §2a |
+| B0.2 | Server code layout: `web/src/server/` (db, repositories, services, http) — never imported by client components | ⬜ | Enforce with `server-only` imports + lint rule |
+| B0.3 | Environment config: typed env loading, `.env.example`, secrets only in the hosting provider | ⬜ | No secrets in git |
+| B0.4 | Three environments: local dev (local Postgres), **staging**, **production** — separate databases and keys | ⬜ | Scope §15 |
+| B0.5 | GitHub Actions CI: typecheck, lint, unit + contract tests, build on every PR | ⬜ | None exists today |
+| B0.6 | Protect `main`: PRs only, CI must pass | ⬜ | Scope §15 |
+| B0.7 | Local database setup that works on Windows (Docker Postgres, or a Neon dev branch) | ⬜ | |
+| B0.8 | **Do first:** deploy today's mock-data build to a password-protected preview URL so the client can review it | 🟨 | Target `https://continuum.fillforge.cloud` on the Hostinger VPS, behind the existing Traefik with basic auth + `noindex`. Manual step-by-step guide: `docs/PREVIEW_DEPLOY.md`. Synthetic data only. Not the staging environment (B0.4) |
+
+### B1 — Database
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B1.1 | Schema for every entity in `web/src/lib/types.ts` + `sessions`, `auth_tokens`, `leads`, `activity_events` | ⬜ | Handover §4 |
+| B1.2 | Constraints: unique lower-cased email; unique (user, module) assignment/progress; unique (user, checkpoint) response; `facility_id NOT NULL` except Super Admin; foreign keys with `RESTRICT` on answered content | ⬜ | The integrity rules become database rules |
+| B1.3 | Row-level security policies on facility-owned tables (BD5) | ⬜ | Tested in B8.2 |
+| B1.4 | First migration + migration workflow documented (no manual production changes, §15) | ⬜ | |
+| B1.5 | Seed script = the mock seed (same facilities, people, modules) for dev and staging | ⬜ | Staging is never seeded from production |
+| B1.6 | Indexes for the main queries (facility roster, assignments by learner, activity feed) | ⬜ | |
+
+### B2 — Authentication & sessions
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B2.1 | Password hashing (argon2id) + the rules in `lib/auth/password.ts` | ⬜ | |
+| B2.2 | Login / logout / current session; identical error for unknown email and wrong password | ⬜ | No user enumeration |
+| B2.3 | Session cookie + table; sliding expiry; revoke all sessions on deactivation, facility switch-off or password change | ⬜ | BD4 |
+| B2.4 | Invite and reset tokens: random, stored hashed, single-use, expiring (7 days / 1 hour) | ⬜ | |
+| B2.5 | Forgot-password always answers the same way | ⬜ | |
+| B2.6 | Rate limiting on login, reset and token endpoints | ⬜ | BD13 |
+| B2.7 | Server-side route protection (Next.js `proxy`) — signed-out users never receive app pages | ⬜ | Today the guard is client-side only |
+| B2.8 | CSRF protection for state-changing requests (SameSite cookie + Origin check) | ⬜ | |
+
+### B3 — Accounts & facilities API (Gate 3)
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B3.1 | Request context: who is calling, role, facility — built once per request from the session | ⬜ | The only source of `facilityId` |
+| B3.2 | Error mapping: service errors → 400/401/403/404/422; other facilities' data → **404** | ⬜ | Handover §2 "Errors" |
+| B3.3 | Super Admin: facilities CRUD + activate/deactivate | ⬜ | |
+| B3.4 | Super Admin: Facility Admins (invite, edit, deactivate, resend invite, reset access) | ⬜ | |
+| B3.5 | Facility Admin: learners (add, edit, deactivate/reactivate, resend invite) | ⬜ | |
+| B3.6 | Profile: update own name/job title, change password | ⬜ | |
+| B3.7 | Activity events written for critical admin actions (scope §6.2 "audit … where practical") | ⬜ | |
+
+### B4 — Training content & learning API (Gate 4)
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B4.1 | Content editor API: modules, video, checkpoints, assessment, status; refuse to delete answered content | ⬜ | `lib/content.ts` rules |
+| B4.2 | Publishing rules (`publishProblems`), DRAFT only if never assigned, DISABLED blocks new assignments | ⬜ | |
+| B4.3 | Assignments: many × many, ACTIVE modules only, skip existing pairs | ⬜ | |
+| B4.4 | Playback bundle + checkpoint responses (first answer wins) | ⬜ | |
+| B4.5 | Progress: furthest point only moves forward, capped at video length; accept "video completed" only near the end | ⬜ | Stricter than the mock (handover §2) |
+| B4.6 | Knowledge check: never send the answer key; server scoring; attempt limits; complete on pass | ⬜ | `lib/learning.ts` |
+| B4.7 | Learner views (`/me/training…`) and facility reports (roster, assignments, progress, learner report) | ⬜ | |
+| B4.8 | Super Admin platform summary, activity feed, leads list | ⬜ | |
+
+### B5 — Video & media
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B5.1 | Mux account + direct upload from the module editor | ⬜ | BD7; needs client videos |
+| B5.2 | Duration read from Mux, stored on the video | ⬜ | Removes manual entry |
+| B5.3 | Signed playback URLs, issued only to assigned learners (and Super Admin preview) | ⬜ | |
+| B5.4 | Captions: upload WebVTT, attach as a Mux text track or serve from storage | ⬜ | Accessibility |
+| B5.5 | Thumbnail upload to storage (BD8) | ⬜ | |
+| B5.6 | Re-run the §7.1 proof-of-concept checklist on real hosting and real browsers (closes F1.9) | ⬜ | Gate 2 |
+
+### B6 — Email, demo leads, website CMS
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B6.1 | Email provider + sending domain (SPF/DKIM) | ⬜ | BD9; needs client domain DNS |
+| B6.2 | Templates: learner invite, admin invite, password reset, lead notification | ⬜ | Plain, accessible HTML + text |
+| B6.3 | Public demo-request endpoint: validation, rate limit, Turnstile, store as Lead | ⬜ | BD13 |
+| B6.4 | Lead routing: also send to the client's inbox/CRM | ⏸ | Client decision (old D9) |
+| B6.5 | Website CMS per BD10 | ⏸ | After client site review |
+| B6.6 | Data retention note: what personal data is stored, for how long (scope §13.2) | ⬜ | |
+
+### B7 — Switch the frontend to the real API
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B7.1 | `ApiDataService` implementing `DataService` over `fetch`, mapping HTTP errors to `ServiceError` codes | ⬜ | The screens don't change |
+| B7.2 | Session bootstrap: `getSession()` is synchronous, so load the session once at startup and cache it | ⬜ | Design point found in planning |
+| B7.3 | Refresh after changes: `subscribe` fires after each successful mutation (all open screens refetch — fine at this size) | ⬜ | |
+| B7.4 | Remove the demo toolbar and demo outbox from staging/production builds (env flag) | ⬜ | Handover §7 |
+| B7.5 | Remove unused methods (`listFacilities`, `listUsers`, `listAssignments`, `listProgress`) and mock-only ones from the production interface | ⬜ | |
+| B7.6 | The MVP success test (§17) passes end to end **on staging** with test accounts | ⬜ | Scope §5 acceptance principle |
+
+### B8 — Security & QA
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B8.1 | Contract suite (BD12) green against the real API | ⬜ | |
+| B8.2 | Authorization matrix test: every endpoint × every role × own/other facility, by **direct API call** | ⬜ | Scope §13.2 |
+| B8.3 | Input validation and output encoding review; no raw HTML from users | ⬜ | |
+| B8.4 | Security headers: CSP, HSTS, frame-ancestors, referrer policy | ⬜ | |
+| B8.5 | Dependency audit + secret scanning in CI | ⬜ | |
+| B8.6 | Real-browser QA: Safari (iPhone + Mac), Firefox, Edge, throttled network | ⬜ | Closes F7.4 |
+| B8.7 | Client review on staging (UAT); feedback logged as in-scope or change request | ⬜ | Scope §15 change control |
+| B8.8 | Written list of known security limitations and risks before launch | ⬜ | Scope §13.2 |
+
+### B9 — Production launch (Gate 5)
+| ID | Task | Status | Notes |
+|---|---|---|---|
+| B9.1 | Production project, database and keys; domain + SSL | ⬜ | Needs client domain |
+| B9.2 | Automated backups + **one tested restore** | ⬜ | |
+| B9.3 | Monitoring: Sentry, uptime check, alert contact | ⬜ | BD14 |
+| B9.4 | First Super Admin account created securely (no default passwords) | ⬜ | |
+| B9.5 | Turn on search indexing (`SITE_ALLOW_INDEXING`) and set `SITE_BASE_URL` | ⬜ | |
+| B9.6 | Launch checklist + rollback plan | ⬜ | |
+| B9.7 | Runbook: deploy, migrate, restore, rotate keys, add a facility | ⬜ | |
+
+---
+
+## 4. Requirement coverage
+
+| Scope requirement | Covered by |
+|---|---|
+| §6.2 secure login/logout, reset, activation, protected routes | B2 |
+| §6.2 role checks on frontend **and** backend | F2 (UI) + B3.1, B8.2 |
+| §6.2 / §8 facility scoping on server and database | BD5, B1.3, B3.1, B8.2 |
+| §6.2 secure password hashing, protected sessions | B2.1, B2.3 |
+| §6.2 basic audit of admin actions | B3.7 |
+| §6.1 leads stored securely / routed | B6.3, B6.4 |
+| §6.1 basic CMS | B6.5 (BD10) |
+| §6.4 data-driven content, draft/active | B4.1, B4.2 |
+| §6.6 hosted video, persistence across refresh | B5, B4.4, B4.5 |
+| §6.7 server scoring, attempts stored | B4.6 |
+| §13.1 production, SSL, backups, monitoring | B9 |
+| §13.2 direct URL/API access tests across roles and facilities | B8.2 |
+| §13.2 input validation, no PHI, limited personal data | BD11, B8.3, B6.6 |
+| §15 version control, protected main, dev/staging/prod, migrations | B0.4–B0.6, B1.4 |
+| Gate 3 / Gate 4 / Gate 5 | B3 / B4 + B7.6 / B9 |
+
+**Still excluded (Phase 2+), do not build:** billing/Stripe, seats, certificates, CSV/PDF exports, due dates & reminders, org/region hierarchy, Org Admin role, self-service signup, SSO, AI features.
+
+---
+
+## 5. Needs from the client / team
+
+| Item | Needed for | Status |
+|---|---|---|
+| Approve decisions BD1–BD14 (internal) | B0 | ✅ 2026-11-24 (BD10 open) |
+| Domain + DNS access; hosting account ownership | B6.1, B9.1 | 🟨 Domain received 2026-11-30: `thecontinuumstandard.com` (live public site on Hostinger web hosting, Hostinger DNS, no MX yet). Still open: DNS access, apex vs `www`, hosting ownership |
+| Where demo requests should go besides the admin page | B6.4 | ⬜ |
+| Website review → CMS needs | B6.5 | ⬜ |
+| Real videos, captions, checkpoint content, quiz content, pass criteria | B5, B4 | ⬜ |
+| Named client reviewer for staging review | B8.7 | ⬜ |
+
+---
+
+## 6. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Client content arrives late | Can't finish B5 or run UAT on real modules | Placeholder content stays clearly labelled (D14); everything else proceeds |
+| Tenant-isolation bug | Data leak between facilities — the worst possible failure | Two layers (BD5) + the full authorization matrix test (B8.2) |
+| Safari video behaviour differs (native HLS) | Checkpoint pause timing | Test on real iPhone early, in B5.6, not at the end |
+| Auth built in-house (BD4) | Security mistakes | Small surface, standard primitives, checklist in handover §3, review in B8 |
+| No domain/hosting access | Launch blocked | Ask now (§5); staging can run on the hosting provider's default domain |
+
+---
+
+## 7. Change log
+
+| Date | Change |
+|---|---|
+| 2026-11-30 | **Preview live** at `https://continuum.fillforge.cloud` (401 without password, Let's Encrypt cert, other VPS sites unaffected). Client-facing walkthrough written: `docs/CLIENT_PREVIEW_GUIDE.md` (roles, DEMO bar, every admin screen, step-by-step tasks, guided tour, what's simulated, feedback template). B0.8 closes once signed-in checks pass and the link is sent |
+| 2026-11-30 | **Client domain received:** `thecontinuumstandard.com`, already serving the client's live site from Hostinger web hosting. The preview stays on `continuum.fillforge.cloud` so the live site is untouched. `SITE_BASE_URL` placeholder still to be updated once apex vs `www` is chosen |
+| 2026-11-30 | **B0.8 started.** Client preview to run on the Hostinger VPS at `continuum.fillforge.cloud`: one Docker container joined to the existing Traefik (`n8n_default` network, `mytlschallenge` certs) with basic-auth and `noindex` middlewares. Deploy guide written (`docs/PREVIEW_DEPLOY.md`); user deploys by hand. Production hosting (BD6) unchanged |
+| 2026-11-24 | **Plan approved.** Defaults BD1–BD9 and BD11–BD14 agreed as written; BD10 waits for client site review; B0.1 done. Approval record added (§2a) |
+| 2026-11-24 | Plan drafted from scope §6/§8/§9/§13/§15/§16 and the frontend handover. Decisions BD1–BD14 proposed, **awaiting review** |

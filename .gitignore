@@ -43,3 +43,5 @@ desktop.ini
 # Client documents (kept locally, not in the repo)
 *.docx
 *.pdf
+
+deploy/preview/.env

@@ -1,0 +1,37 @@
+# Client preview of the mock-data build at https://continuum.fillforge.cloud
+# Routed by the existing Traefik (n8n-traefik-1) — no public ports here.
+name: continuum-preview
+
+services:
+  web:
+    build:
+      context: ../../web
+      args:
+        NEXT_PUBLIC_DEMO_TOOLS: "true"
+    image: continuum-preview:latest
+    container_name: continuum-preview
+    restart: unless-stopped
+    environment:
+      SITE_ALLOW_INDEXING: "false" # robots.txt says "disallow everything"
+    networks:
+      - n8n_default
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=n8n_default
+      # Router: which requests come here
+      - traefik.http.routers.continuum.rule=Host(`continuum.fillforge.cloud`)
+      - traefik.http.routers.continuum.entrypoints=websecure
+      - traefik.http.routers.continuum.tls=true
+      - traefik.http.routers.continuum.tls.certresolver=mytlschallenge
+      - traefik.http.routers.continuum.middlewares=continuum-auth,continuum-noindex
+      - traefik.http.routers.continuum.service=continuum
+      # Service: where to send them inside the container
+      - traefik.http.services.continuum.loadbalancer.server.port=3000
+      # Middleware 1: password prompt (hash comes from .env, never from git)
+      - traefik.http.middlewares.continuum-auth.basicauth.users=${PREVIEW_BASIC_AUTH:?Set PREVIEW_BASIC_AUTH in deploy/preview/.env}
+      # Middleware 2: tell search engines not to index anything
+      - traefik.http.middlewares.continuum-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow
+
+networks:
+  n8n_default:
+    external: true # created by the n8n/Traefik stack; we only join it

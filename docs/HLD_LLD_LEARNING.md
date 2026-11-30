@@ -629,6 +629,36 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 **Handover.** The frontend's last job is to make the backend's first job easy: [docs/BACKEND_HANDOVER.md](BACKEND_HANDOVER.md) maps every `DataService` method to an endpoint, lists the server rules as a checklist, and records known limitations. In an interview: *"the interface was the contract; the unit tests were the spec; the handover doc was the checklist."*
 
+### 5.14 The backend plan (big ideas)
+
+**📐 Planned** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a); not built yet.
+
+**1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
+
+```
+HTTP route (/api/v1/...)   → reads the request, checks the session, returns JSON
+   ↓
+Service (business rules)   → "is this learner assigned?", "score the attempt"
+   ↓
+Repository (data access)   → SQL queries, always filtered by facility
+   ↓
+PostgreSQL
+```
+
+Why not microservices? A small team, one product, one database: microservices would add network calls, deployments and failure points without a real benefit. Because the service layer doesn't depend on Next.js, it could move into its own API later. *Interview phrase: "start as a modular monolith; split when a real need appears."*
+
+**2. Sessions vs JWT.** A *JWT* is a signed token the server can't easily take back until it expires. A *session* is a random ID in a cookie that points to a row in the database; delete the row and the user is signed out instantly. We need "deactivate a learner → they're out *now*", so sessions fit better.
+
+**3. Defence in depth for tenant isolation.** Two independent locks:
+- the code always filters by the caller's facility (repository layer), and
+- the database itself refuses rows from other facilities (*row-level security*, RLS).
+
+If one has a bug, the other still protects the data.
+
+**4. Contract tests.** The same test suite runs against the mock *and* the real API. If both pass, they behave the same, so the frontend can switch from one to the other safely. This is the payoff of building the `DataService` interface first.
+
+**5. Environments.** *Dev* (your machine) → *staging* (a copy of production with test data, where the client reviews) → *production* (real users). Each has its own database and keys, so a test can never touch real data.
+
 ### 5.7 Edge cases
 
 | Situation | Handling |
@@ -865,6 +895,17 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 84 | 2026-11-24 | LLD | Account menu is a disclosure, not an ARIA `menu`; Escape returns focus | Don't promise keyboard behaviour we don't implement | `role="menu"` without arrow-key support |
 | 85 | 2026-11-24 | LLD | Captions via a WebVTT file on `ScenarioVideo.captionsUrl`; CC toggle in the player | Standard format every browser and video host supports | Burned-in captions (can't turn off, not searchable) |
 | 86 | 2026-11-24 | HLD | Backend handover doc: method → endpoint table, server-rule checklist, limitations | The interface is the contract; make the backend's first step obvious | Let the backend team read the mock code |
+| 87 | 2026-11-24 | HLD | API inside the Next.js app as a modular monolith, with a framework-free service layer | One deploy for a small team; can be split out later | Separate API service; microservices |
+| 88 | 2026-11-24 | LLD | Database sessions in an `httpOnly` cookie, not JWTs | Deactivation must sign a user out instantly | JWT access + refresh tokens |
+| 89 | 2026-11-24 | LLD | Tenant isolation in two layers: scoped repositories + Postgres row-level security | Defence in depth for the worst failure (data leak between facilities) | App-layer checks only |
+| 90 | 2026-11-24 | LLD | One contract test suite run against both the mock and the real API | Proves the switch is safe; reuses 74 existing tests | New API tests from scratch |
+| 91 | 2026-11-24 | HLD | PostgreSQL + Drizzle ORM with migrations in git | Relational data with strict integrity; typed queries close to SQL; no manual production changes | MongoDB; Prisma |
+| 92 | 2026-11-24 | HLD | Managed hosting: Vercel (app) + Neon/Supabase (Postgres); separate dev / staging / production | Fast setup, SSL included, preview links for client review | AWS ECS + RDS (more control, more work) |
+| 93 | 2026-11-24 | HLD | Mux for video (HLS, signed playback, captions); S3-compatible storage for files | The player already speaks HLS; signed URLs limit viewing to assigned learners | AWS MediaConvert + CloudFront |
+| 94 | 2026-11-24 | LLD | Zod schemas validate every API input, shared with the forms | One source of truth for input rules | Hand-written checks per endpoint |
+| 95 | 2026-11-24 | LLD | Rate limits + Turnstile on public and login endpoints; Sentry, uptime checks and a tested backup restore | Public endpoints are the attack surface; a backup you've never restored isn't a backup | Rely on hosting defaults |
+| 96 | 2026-11-24 | HLD | Website CMS left open until the client reviews the site | Don't build a CMS before knowing what the client edits | Pick a headless CMS now |
+| 97 | 2026-11-30 | HLD | Client preview of the mock build runs as **one Docker container on the existing Hostinger VPS**, routed by the Traefik reverse proxy already there (labels for the domain, HTTPS and a password prompt). Production hosting stays BD6 | No new hosting account; the mock app needs no database, so a single container is enough; Traefik labels mean no shared config is edited and removal is one command | Vercel preview with password protection; Nginx + PM2 directly on the host |
 
 ---
 
@@ -872,6 +913,9 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-11-30 | Look at a server before planning a deploy on it. A few read-only commands (`docker ps`, `ss -tlnp`, the proxy's labels and arguments) showed Traefik already owned ports 80/443. That changed the plan from "install Nginx" to "add one labelled container", and it also turned up an unrelated risk: a Redis port open to the internet. |
+| 2026-11-30 | Write user guides from the running app, not from memory. Touring every screen before writing the client guide caught three wrong button names (e.g. a disabled module is switched back on with **Publish**, not "Re-enable"). Users follow the exact words on screen, so the guide has to match them. |
+| 2026-11-30 | A **reverse proxy** is the front door: one program listens on 80/443 and forwards each request to the right app by its domain name. With Docker labels, every app describes its own door rules (domain, HTTPS, password), so adding or removing a site never touches the others. |
 | 2026-11-19 | Requirements documents can contradict themselves (wireframe nav vs sitemap). Verifying requirements before planning caught it early. |
 | 2026-11-19 | Hiding UI isn't security — tenant isolation must be enforced on the server. Frontend checks are for user experience only. |
 | 2026-11-19 | Frameworks change fast: Next.js 16 ships its own docs inside `node_modules/next/dist/docs/`. Reading the docs for the installed version beats relying on memory. |
@@ -898,3 +942,4 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 2026-11-24 | A "Try again" button on "not found" is a small lie — retrying can never work. Decide UI behaviour by error *type*, not by "there was an error". |
 | 2026-11-24 | Keyboard focus must go somewhere sensible when the thing it was on disappears (a closed menu). Scripted checks found it; a mouse user would never notice. |
 | 2026-11-24 | Writing the handover doc caught claims the code didn't back up (the mock trusts "video completed"). Writing documentation is a review — check every sentence against the code. |
+| 2026-11-24 | Record *what* was approved, not just *that* it was: an approval log listing each decision (and what stayed open) prevents "I thought we agreed…" later. |
