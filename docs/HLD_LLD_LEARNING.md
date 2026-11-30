@@ -914,6 +914,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | Date | Lesson |
 |---|---|
 | 2026-11-30 | Look at a server before planning a deploy on it. A few read-only commands (`docker ps`, `ss -tlnp`, the proxy's labels and arguments) showed Traefik already owned ports 80/443. That changed the plan from "install Nginx" to "add one labelled container", and it also turned up an unrelated risk: a Redis port open to the internet. |
+| 2026-11-30 | Write user guides from the running app, not from memory. Touring every screen before writing the client guide caught three wrong button names (e.g. a disabled module is switched back on with **Publish**, not "Re-enable"). Users follow the exact words on screen, so the guide has to match them. |
 | 2026-11-30 | A **reverse proxy** is the front door: one program listens on 80/443 and forwards each request to the right app by its domain name. With Docker labels, every app describes its own door rules (domain, HTTPS, password), so adding or removing a site never touches the others. |
 | 2026-11-19 | Requirements documents can contradict themselves (wireframe nav vs sitemap). Verifying requirements before planning caught it early. |
 | 2026-11-19 | Hiding UI isn't security — tenant isolation must be enforced on the server. Frontend checks are for user experience only. |

@@ -226,6 +226,7 @@ Any later change to an approved decision gets a new row here and a change-log en
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Preview live** at `https://continuum.fillforge.cloud` (401 without password, Let's Encrypt cert, other VPS sites unaffected). Client-facing walkthrough written: `docs/CLIENT_PREVIEW_GUIDE.md` (roles, DEMO bar, every admin screen, step-by-step tasks, guided tour, what's simulated, feedback template). B0.8 closes once signed-in checks pass and the link is sent |
 | 2026-11-30 | **Client domain received:** `thecontinuumstandard.com`, already serving the client's live site from Hostinger web hosting. The preview stays on `continuum.fillforge.cloud` so the live site is untouched. `SITE_BASE_URL` placeholder still to be updated once apex vs `www` is chosen |
 | 2026-11-30 | **B0.8 started.** Client preview to run on the Hostinger VPS at `continuum.fillforge.cloud`: one Docker container joined to the existing Traefik (`n8n_default` network, `mytlschallenge` certs) with basic-auth and `noindex` middlewares. Deploy guide written (`docs/PREVIEW_DEPLOY.md`); user deploys by hand. Production hosting (BD6) unchanged |
 | 2026-11-24 | **Plan approved.** Defaults BD1–BD9 and BD11–BD14 agreed as written; BD10 waits for client site review; B0.1 done. Approval record added (§2a) |
