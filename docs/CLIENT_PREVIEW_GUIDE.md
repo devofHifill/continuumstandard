@@ -2,12 +2,13 @@
 
 Welcome! This guide walks you through the preview of your training platform, one step at a time. You don't need any technical knowledge. If you can use email and a web browser, you can use this.
 
-**Reading time:** about 15 minutes. **Trying it out:** about 20–30 minutes.
+**Reading time:** about 20 minutes. **Trying it out:** about 20–30 minutes.
 
 ---
 
 ## Contents
 
+0. [About the platform: what it is and why it matters](#0-about-the-platform-what-it-is-and-why-it-matters)
 1. [What this preview is](#1-what-this-preview-is)
 2. [Opening the preview](#2-opening-the-preview)
 3. [Finding your way around](#3-finding-your-way-around)
@@ -22,6 +23,92 @@ Welcome! This guide walks you through the preview of your training platform, one
 12. [What's not real yet](#12-whats-not-real-yet)
 13. [Common questions](#13-common-questions)
 14. [Words you'll see](#14-words-youll-see)
+
+---
+
+## 0. About the platform: what it is and why it matters
+
+### In one sentence
+
+**The Continuum-Standard is an online training platform that teaches behavioral-health staff what to *say and do* in the difficult moments with patients, using realistic video scenarios, and lets facility leaders see who has completed the training.**
+
+### The problem it solves
+
+Staff in addiction, detox and mental-health treatment face hard conversations every shift:
+
+- **Difficult conversations:** hard truths, boundaries and sensitive topics.
+- **Emotional moments:** grief, shame, fear and overwhelm.
+- **Resistance and frustration:** pushback against rules, the program or staff.
+- **Decisions to leave:** when a patient wants to walk out, the next few minutes of conversation matter a great deal.
+
+What a staff member says in those moments, and how they say it, can decide whether a patient feels heard enough to **stay in treatment**. Yet most staff training covers **policies, procedures and compliance checklists**, not the actual words to use.
+
+### How The Continuum-Standard is different
+
+| Traditional training | The Continuum-Standard |
+|---|---|
+| Policies, procedures and checklists | **What staff actually say and do** with real patients |
+| Reading or slides | **Realistic scenario videos** staff recognize from their own shifts |
+| Passive: watch and forget | **Active:** the video **pauses** and asks *"What would you do?"*, and the learner chooses and gets expert feedback |
+| Hard to tell who did it | **Leadership sees** participation, completion and scores |
+| Different at every site | **One standard** across every team and location |
+
+### How it works, in four steps
+
+```
+ 1. CHOOSE            2. TRAIN              3. REINFORCE            4. TRACK
+ Pick the scenario →  Staff watch short  →  At key moments the   →  Leaders see who
+ modules that fit     video lessons on      video pauses: staff     finished, how they
+ your programs        their own schedule    choose a response and   scored, and who
+                                            see the expert          needs follow-up
+                                            rationale, then pass
+                                            a short quiz
+```
+
+### Who it's for
+
+- **Detox facilities:** the very sensitive first stages of treatment.
+- **Residential treatment:** consistent communication over longer stays.
+- **Inpatient behavioral health:** complex and emotionally demanding interactions.
+- **Mental-health treatment centers:** communication skills for sensitive situations.
+
+Inside each facility, it's for **every role that talks to patients**: behavioral health techs, nurses, clinical staff, admissions and overnight teams.
+
+### The benefits
+
+**For facility owners and leadership**
+- **Better-prepared teams:** practical approaches for challenging interactions that staff can use on their very next shift.
+- **More consistent training:** the same high standard across every shift, team and location.
+- **Stronger patient engagement:** communication designed to build trust and keep patients in treatment.
+- **Clear visibility:** see participation, completion and quiz results at a glance, without chasing people or keeping spreadsheets.
+
+**For Facility Admins (the managers who run training)**
+- Add staff and assign training **in a few clicks**, to one person or a whole team at once.
+- See **exactly where each person is**: not started, in progress, completed, or needs attention.
+- Keep a **record** of what was assigned, when, by whom, and the results.
+
+**For staff (learners)**
+- **Short, realistic scenarios** they recognize, not abstract theory.
+- Train **on their own schedule**, on a computer or phone, and pick up **where they left off**.
+- **Immediate feedback** at each decision, explaining *why* one response works better than another.
+
+**For you, as the platform owner**
+- **One platform, many customers.** Each facility is a separate customer with its own admins, staff and results, completely walled off from the others.
+- **You control the content.** Create, edit and publish training modules (videos, decision points and quizzes) yourself, **without a developer**.
+- **Built to grow.** Add new facilities and new modules whenever you like. The same system supports one clinic or many locations.
+- **Built-in sales pipeline.** "Request a Demo" enquiries from your website land straight in your dashboard.
+- **Ready for different licence types.** Your website already describes individual modules, a facility subscription and multi-facility licences (prices to be confirmed). Online payment isn't part of this preview.
+
+### What's in the platform
+
+| Part | What it gives you |
+|---|---|
+| **Public website** | Explains the training to prospective customers and collects demo requests |
+| **Platform Admin area** (you) | Facilities, Facility Admins, the training content library, activity history and demo requests |
+| **Facility Admin area** | Staff list, training assignments and progress reports for one facility |
+| **Learner area** | Assigned training, the interactive scenario player, knowledge checks and personal progress |
+
+The rest of this guide shows you each of these, starting with how to open the preview.
 
 ---
 
