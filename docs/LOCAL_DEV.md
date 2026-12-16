@@ -3,7 +3,8 @@
 What you need to run Continuum-Standard on your own machine: Node, the app, and a local
 PostgreSQL database in Docker (BACKEND_PLAN B0.7).
 
-Staging and production use Neon instead — see [ENVIRONMENTS.md](ENVIRONMENTS.md). Nothing
+Staging and production run their own Postgres containers on the Hostinger VPS — see
+[ENVIRONMENTS.md](ENVIRONMENTS.md). Nothing
 here ever touches them.
 
 ---
@@ -47,7 +48,7 @@ npm run db:reset   # delete the volume and start clean — re-runs the init SQL
 
 | | |
 |---|---|
-| Image | `postgres:17-alpine` — the same major version Neon runs |
+| Image | `postgres:17-alpine` — the same major version the deployed stacks run |
 | Container | `continuum-db`, listening on `localhost:5432` |
 | Databases | `continuum_dev` (development), `continuum_test` (automated tests) |
 | Login | `continuum` / `continuum` — deliberately public; localhost only, synthetic data only |
@@ -62,7 +63,7 @@ connected as the owner locally, every isolation policy would appear to work here
 in a way nobody noticed.
 
 From B1.3 onward, migrations run as the owner (`continuum`) and the application connects as
-`continuum_app`, both locally and on Neon, so the policies are exercised the same way
+`continuum_app`, locally and on the VPS alike, so the policies are exercised the same way
 everywhere.
 
 ### Applying the schema

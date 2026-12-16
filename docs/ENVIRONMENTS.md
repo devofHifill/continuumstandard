@@ -12,8 +12,8 @@ environments with separate databases and keys).
 |---|---|---|---|---|
 | `local` | your machine | Docker Postgres ([LOCAL_DEV.md](LOCAL_DEV.md)) | synthetic seed | you |
 | `preview` | Hostinger VPS, `continuum.fillforge.cloud` | none yet — browser `localStorage` | synthetic seed | the client, behind basic auth ([PREVIEW_DEPLOY.md](PREVIEW_DEPLOY.md)) |
-| `staging` | Vercel | Neon — staging project | synthetic seed, reset freely | the team and the client, for UAT (B8.7) |
-| `production` | Vercel | Neon — production project | real facilities and learners | everyone |
+| `staging` | Hostinger VPS | Postgres container, staging stack | synthetic seed, reset freely | the team and the client, for UAT (B8.7) |
+| `production` | Hostinger VPS | Postgres container, production stack | real facilities and learners | everyone |
 
 `APP_ENV` exists because `NODE_ENV` cannot tell these apart: preview, staging and
 production are all built with `NODE_ENV=production`.
@@ -24,8 +24,10 @@ production are all built with `NODE_ENV=production`.
   production database, not even to reproduce a bug.
 - **Production data never flows downward.** Staging is seeded from the same synthetic seed
   script as local (B1.5), never from a production dump — it holds real people's names.
-- **Secrets live only in the hosting provider's environment settings.** The repo contains
-  `.env.example` (placeholders) and nothing else. `.env*` is git-ignored.
+- **Secrets live only on the host, in each stack's env file outside the repository.** The
+  repo contains `.env.example` (placeholders) and nothing else. `.env*` is git-ignored. On
+  the VPS they belong in a root-owned file that Docker Compose reads, never in the compose
+  file itself, which is in git.
 - **Only production is indexable.** `SITE_ALLOW_INDEXING=true` is set in exactly one
   place (B9.5).
 
@@ -38,7 +40,7 @@ Validated by `web/src/server/env.schema.ts`. Run `npm run check:env` to test a s
 | Variable | local | preview | staging | production | Notes |
 |---|---|---|---|---|---|
 | `APP_ENV` | `local` | `preview` | `staging` | `production` | |
-| `DATABASE_URL` | Docker container | — | Neon staging | Neon production | Neon requires `?sslmode=require` |
+| `DATABASE_URL` | Docker container | — | staging Postgres container | production Postgres container | Reached over the Docker network by service name, so it never crosses the public internet and needs no TLS |
 | `SITE_BASE_URL` | `http://localhost:3000` | `https://continuum.fillforge.cloud` | staging URL | live domain | no trailing slash |
 | `SITE_ALLOW_INDEXING` | `false` | `false` | `false` | `true` | |
 | `AUTH_MODE` | `mock` | `mock` | `mock` | `mock` | Becomes `api` everywhere at B7.1, when the screens stop reading from localStorage. Until then `api` would redirect every visitor to `/login` |
@@ -49,34 +51,66 @@ Sentry (B9.3) — get a row here and a line in `.env.example` when that phase st
 
 ---
 
-## 3. Neon (BD6)
+## 3. Hosting: the Hostinger VPS (BD6)
 
-Two **separate Neon projects**, not two branches of one. Branches of a single project share
-a billing and access boundary, and an accidental branch reset would be one click away from
-production. Separate projects means separate connection strings, separate roles and no
-path from a staging credential to production data.
+Changed on 2026-12-16 — this was Vercel + Neon. See BACKEND_PLAN §2a for the decision and
+the condition attached to it.
 
-| | Staging project | Production project |
+```
+ ┌──────────────────── Hostinger VPS ─────────────────────┐
+ │  n8n-traefik-1  — owns :80 and :443, issues the certs  │
+ │        │                                                │
+ │        ├── continuum-preview   (mock build, no database)│
+ │        ├── continuum-staging ──→ postgres-staging       │
+ │        └── continuum-prod ─────→ postgres-prod          │
+ │                                                         │
+ │  n8n, artweel-*, fdgsms-*, booking-redis — untouched    │
+ └─────────────────────────────────────────────────────────┘
+```
+
+**Two stacks, two Postgres containers, two named volumes.** Not two databases inside one
+server: separate containers mean a staging mistake cannot reach production data, and either
+can be restarted or restored without touching the other. It is the same reasoning that chose
+two separate Neon projects over two branches of one.
+
+| | Staging stack | Production stack |
 |---|---|---|
-| Postgres | 17 — matches local Docker | 17 |
-| Region | nearest the Vercel region | nearest the Vercel region |
-| Branches | `main`, plus throwaway branches per pull request if we wire that up later | `main` only |
-| Backups | Neon's point-in-time restore | point-in-time restore **plus a tested restore** (B9.2) |
+| Postgres | 17-alpine — matches local Docker | 17-alpine |
+| Exposure | **no published port** — only the app container, over the Docker network | same |
+| Volume | named Docker volume, staging only | named Docker volume, production only |
+| Backups | nightly dump, kept on the box | nightly dump **copied off the VPS**, plus a rehearsed restore (B9.2) |
 
-Within each project, two roles, for the reason set out in
+Within each stack, two roles, for the reason in
 [LOCAL_DEV.md §3](LOCAL_DEV.md#two-roles-on-purpose): an owner that runs migrations, and a
-non-superuser the application connects as, so row-level security (BD5) is actually
-exercised rather than silently bypassed.
+non-superuser the application connects as, so row-level security (BD5) is actually exercised
+rather than silently bypassed.
 
-### Still to do (needs accounts, not code)
+### What self-hosting makes our job
 
-- [ ] Create the two Neon projects and record the connection strings in Vercel
-- [ ] Create the two Vercel projects (staging, production) from this repository
+A managed database did these for us. Now they are tasks with owners:
+
+- **Backups that leave the machine.** A dump on the same disk as the database is not a
+  backup. This blocks real client data, not just launch (B9.2).
+- **A restore somebody has actually run.** Into a scratch database, with the row counts
+  checked. An untested backup is a hope.
+- **Disk-space alerting.** Postgres stops writing when the volume fills, and this box is
+  shared with other workloads.
+- **Postgres major-version upgrades.** A planned task with a maintenance window, not an
+  automatic one.
+- **A published-port check.** The database must never be reachable from the internet. The
+  box has had an exposed Redis port before, so this gets verified, not assumed.
+
+### Still to do
+
+- [ ] Check VPS headroom — CPU, RAM and **disk** — for two Postgres stacks beside the
+      existing workloads (BACKEND_PLAN §5)
+- [ ] Write the staging and production compose stacks with Traefik labels
+- [ ] Pick the off-box backup destination (B9.2)
 - [ ] Decide apex vs `www` for `thecontinuumstandard.com` and set `SITE_BASE_URL`
 - [ ] Get DNS access and hosting-account ownership from the client (BACKEND_PLAN §5)
 
-These are the reason B0.4 is not finished: the code and configuration are ready, the
-accounts are not ours yet.
+These are the reason B0.4 is not finished. No third-party accounts are needed any more —
+the work is compose files and a backup job.
 
 ---
 
