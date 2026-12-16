@@ -1,0 +1,3 @@
+# Dumps never go in git.
+*
+!.gitignore

@@ -1,0 +1,15 @@
+# Normalise everything to LF in the repository; Git decides the working copy.
+* text=auto
+
+# ...but these must be LF on checkout too, whatever the machine does.
+#
+# A shell script with CRLF endings fails on Linux as
+# "bad interpreter: /usr/bin/env bash^M" — an error that says nothing about the cause.
+# These files are deployed to a Linux VPS, so the line ending is not a local preference.
+# (Specific rules come after the wildcard: in .gitattributes, the LAST match wins.)
+*.sh            text eol=lf
+Dockerfile      text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.sql           text eol=lf
+.env.example    text eol=lf

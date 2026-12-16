@@ -104,7 +104,7 @@ A managed database did these for us. Now they are tasks with owners:
 
 - [ ] Check VPS headroom — CPU, RAM and **disk** — for two Postgres stacks beside the
       existing workloads (BACKEND_PLAN §5)
-- [ ] Write the staging and production compose stacks with Traefik labels
+- [x] Write the staging and production compose stacks with Traefik labels — `deploy/staging/`, `deploy/production/`, see [VPS_DEPLOY.md](VPS_DEPLOY.md)
 - [ ] Pick the off-box backup destination (B9.2)
 - [ ] Decide apex vs `www` for `thecontinuumstandard.com` and set `SITE_BASE_URL`
 - [ ] Get DNS access and hosting-account ownership from the client (BACKEND_PLAN §5)
