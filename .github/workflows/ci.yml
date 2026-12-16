@@ -56,6 +56,10 @@ jobs:
       - name: Check the environment schema
         run: npm run check:env
 
+      # `npm run typecheck` runs `next typegen` first. Next.js generates the global
+      # LayoutProps/PageProps types into .next/types, which is git-ignored — so on a fresh
+      # checkout tsc fails with "Cannot find name 'LayoutProps'" unless they are generated.
+      # Generating them is seconds; a full build before typecheck would cost minutes.
       - name: Typecheck
         run: npm run typecheck
 

@@ -105,3 +105,8 @@ pipeline.
 - **A new `NEXT_PUBLIC_*` variable is baked into the JavaScript bundle at build time.**
   Changing one needs a rebuild, and its value is public forever. Never put a secret there.
 - **`.env.local` beats `.env`.** If a value seems to be ignored, check which file set it.
+- **`LayoutProps` and `PageProps` are generated types.** Next.js writes them into
+  `.next/types`, which is git-ignored, so a fresh clone cannot typecheck until they exist.
+  `npm run typecheck` runs `next typegen` first for exactly this reason — don't "simplify"
+  it back to plain `tsc --noEmit`, or CI breaks on a clean checkout while passing locally
+  (where an old `.next` is lying around). `npm run typegen` generates them on their own.

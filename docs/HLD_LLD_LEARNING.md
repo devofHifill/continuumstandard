@@ -988,6 +988,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-16 | A check that passes locally and fails in CI usually means the local machine has a file the repository does not. Here `tsc` needed Next's generated `LayoutProps` types from `.next/types` — git-ignored, present locally from earlier builds, absent on a fresh checkout. Test a build command the way CI sees the world: delete the generated and ignored files first. |
 | 2026-12-16 | Scaffolding is a design task, not a chore. Deciding *where server code may be imported from* and *what happens when a variable is missing* before writing any feature means those answers are enforced by tools rather than remembered by people. |
 | 2026-12-16 | Postgres superusers and table owners **bypass row-level security**. A local setup that connects as the owner would show every tenant-isolation policy passing while the deployed app was unprotected. The local database now creates a non-superuser role for exactly this reason — test a security control as the role that will actually face it. |
 | 2026-12-16 | `NODE_ENV` has three values and cannot distinguish preview, staging and production — all three are `production`. Anything that must differ per deployment needs its own variable. |
