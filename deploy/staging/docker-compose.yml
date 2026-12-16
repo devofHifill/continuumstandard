@@ -1,0 +1,106 @@
+# Staging — https://staging.thecontinuumstandard.com (BD6, docs/ENVIRONMENTS.md).
+#
+# Two containers on the Hostinger VPS: the app, routed by the Traefik that already runs
+# there, and its own Postgres. Production is the same file with different names, domain and
+# indexing — kept as two files rather than one parameterised file so that a mistake while
+# editing staging cannot reach production.
+#
+#   docker compose up -d --build                        start / update
+#   docker compose --profile tools run --rm migrate     apply migrations
+#   docker compose logs -f web                          watch it
+#
+# Secrets come from .env in this directory (chmod 600, never in git). See .env.example.
+name: continuum-staging
+
+services:
+  web:
+    build:
+      context: ../../web
+      args:
+        # Baked into the browser bundle at BUILD time, not read at run time. The demo
+        # toolbar must never reach a real environment.
+        NEXT_PUBLIC_DEMO_TOOLS: "false"
+    image: continuum-staging:latest
+    container_name: continuum-staging-web
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: staging
+      SITE_BASE_URL: ${SITE_BASE_URL:?Set SITE_BASE_URL in deploy/staging/.env}
+      SITE_ALLOW_INDEXING: "false" # only production is indexable (B9.5)
+      AUTH_MODE: ${AUTH_MODE:-mock} # becomes "api" at B7.1
+      # The app connects as the non-superuser role, so row-level security actually applies.
+      # Host "db" resolves on the internal network only — this never crosses the internet.
+      DATABASE_URL: postgresql://continuum_app:${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in deploy/staging/.env}@db:5432/continuum
+    networks:
+      - n8n_default # Traefik reaches the app here
+      - internal # the app reaches the database here
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=n8n_default
+      - traefik.http.routers.continuum-staging.rule=Host(`${SITE_HOST:?Set SITE_HOST in deploy/staging/.env}`)
+      - traefik.http.routers.continuum-staging.entrypoints=websecure
+      - traefik.http.routers.continuum-staging.tls=true
+      - traefik.http.routers.continuum-staging.tls.certresolver=mytlschallenge
+      - traefik.http.routers.continuum-staging.middlewares=continuum-staging-auth,continuum-staging-noindex
+      - traefik.http.routers.continuum-staging.service=continuum-staging
+      - traefik.http.services.continuum-staging.loadbalancer.server.port=3000
+      # Staging holds synthetic data but mirrors production behaviour — keep it private.
+      - traefik.http.middlewares.continuum-staging-auth.basicauth.users=${STAGING_BASIC_AUTH:?Set STAGING_BASIC_AUTH in deploy/staging/.env}
+      - traefik.http.middlewares.continuum-staging-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow
+
+  db:
+    image: postgres:17-alpine # same major version as local development
+    container_name: continuum-staging-db
+    restart: unless-stopped
+    # NO `ports:` — deliberately. Publishing 5432 would expose the database to the whole
+    # internet, firewall rules notwithstanding. It is reachable only from `web`, over the
+    # internal network, by the name "db". This is verified, not assumed (B9.3).
+    environment:
+      POSTGRES_USER: continuum # owner: runs migrations, never used by the app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/staging/.env}
+      POSTGRES_DB: continuum
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in deploy/staging/.env}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../postgres-init:/docker-entrypoint-initdb.d:ro
+      - ../../backups/staging:/backups # written by deploy/backup/backup.sh
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U continuum -d continuum"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # One-shot, run by hand: `docker compose --profile tools run --rm migrate`.
+  # Connects as the OWNER. The app's own container cannot do this, by design (B1.3).
+  migrate:
+    profiles: [tools]
+    build:
+      context: ../../web
+      target: migrate
+    image: continuum-migrate:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://continuum:${POSTGRES_PASSWORD:?}@db:5432/continuum
+    networks:
+      - internal
+
+networks:
+  n8n_default:
+    external: true # owned by the n8n/Traefik stack; we only join it
+  internal:
+    # `internal: true` cuts this network off from the outside entirely, so the database
+    # container has no route to the internet even if something inside it tries.
+    internal: true
+
+volumes:
+  pgdata:
+    name: continuum-staging-pgdata # named so a `docker compose down -v` typo is survivable

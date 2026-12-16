@@ -3,7 +3,8 @@
 What you need to run Continuum-Standard on your own machine: Node, the app, and a local
 PostgreSQL database in Docker (BACKEND_PLAN B0.7).
 
-Staging and production use Neon instead — see [ENVIRONMENTS.md](ENVIRONMENTS.md). Nothing
+Staging and production run their own Postgres containers on the Hostinger VPS — see
+[ENVIRONMENTS.md](ENVIRONMENTS.md). Nothing
 here ever touches them.
 
 ---
@@ -47,7 +48,7 @@ npm run db:reset   # delete the volume and start clean — re-runs the init SQL
 
 | | |
 |---|---|
-| Image | `postgres:17-alpine` — the same major version Neon runs |
+| Image | `postgres:17-alpine` — the same major version the deployed stacks run |
 | Container | `continuum-db`, listening on `localhost:5432` |
 | Databases | `continuum_dev` (development), `continuum_test` (automated tests) |
 | Login | `continuum` / `continuum` — deliberately public; localhost only, synthetic data only |
@@ -62,8 +63,18 @@ connected as the owner locally, every isolation policy would appear to work here
 in a way nobody noticed.
 
 From B1.3 onward, migrations run as the owner (`continuum`) and the application connects as
-`continuum_app`, both locally and on Neon, so the policies are exercised the same way
+`continuum_app`, locally and on the VPS alike, so the policies are exercised the same way
 everywhere.
+
+### Applying the schema
+
+```powershell
+npm run db:migrate   # create the tables, policies and grants
+npm run db:seed      # the same synthetic data the mock backend uses
+```
+
+Full migration workflow, and how row-level security is wired:
+[`web/src/server/db/README.md`](../web/src/server/db/README.md).
 
 ### Opening a psql prompt
 
@@ -94,6 +105,15 @@ npm run build
 CI runs exactly these four on every pull request (B0.5), so a green local run means a green
 pipeline.
 
+The API itself is not covered by those four — CI has no Postgres yet (B8.1 adds one). To
+exercise sign-in by hand, set `AUTH_MODE=api` in `.env.local`, start the dev server, and:
+
+```powershell
+curl -s -X POST http://localhost:3000/api/v1/auth/login -H "content-type: application/json" -d '{\"email\":\"dana@harborlight.test\",\"password\":\"Demo#2026\"}' -c cookies.txt
+```
+
+Every seeded account except the INVITED one uses `Demo#2026`.
+
 ## 5. Things that will catch you out
 
 - **`src/server` is server-only.** Importing it from `src/components` or `src/lib` fails
@@ -105,3 +125,23 @@ pipeline.
 - **A new `NEXT_PUBLIC_*` variable is baked into the JavaScript bundle at build time.**
   Changing one needs a rebuild, and its value is public forever. Never put a secret there.
 - **`.env.local` beats `.env`.** If a value seems to be ignored, check which file set it.
+- **`LayoutProps` and `PageProps` are generated types.** Next.js writes them into
+  `.next/types`, which is git-ignored, so a fresh clone cannot typecheck until they exist.
+  `npm run typecheck` runs `next typegen` first for exactly this reason — don't "simplify"
+  it back to plain `tsc --noEmit`, or CI breaks on a clean checkout while passing locally
+  (where an old `.next` is lying around). `npm run typegen` generates them on their own.
+- **Scripts that import `src/server` need `--conditions=react-server`.** Those modules carry
+  an `import "server-only"` guard whose job is to throw outside a server runtime, and a plain
+  `tsx` process is not one. `npm run db:seed` already passes it; a new script that touches
+  `src/server` must too. Vitest handles it by aliasing `server-only` to a stub
+  (`src/test/server-only.stub.ts`) — see `vitest.config.mts`.
+- **`export const dynamic` is rejected by this project.** `next.config.ts` sets
+  `cacheComponents: true`, which is incompatible with the route segment config. Reading
+  `cookies()` already marks a route per-request, so it is not needed.
+- **Don't swallow Next's errors in a `catch`.** `redirect()`, `notFound()` and request-time
+  APIs such as `cookies()` all work by throwing. `src/server/http/errors.ts` calls
+  `unstable_rethrow` first for this reason; a catch-all that skips it will log framework
+  control flow as an application error and can break static generation.
+- **`AUTH_MODE` is `mock` by default.** The screens still read from localStorage, so the
+  proxy enforces nothing. Set `AUTH_MODE=api` in `.env.local` to exercise real sign-in and
+  route protection — and set it back, or the mock preview will redirect you to `/login`.

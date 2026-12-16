@@ -24,6 +24,19 @@ export const appEnvSchema = z.object({
     // TODO (B9.5 / client): replace once apex vs www is chosen for thecontinuumstandard.com.
     .default("https://www.continuum-standard.com"),
 
+  /**
+   * Which backend the app's own screens talk to.
+   *
+   * `mock` — the browser's localStorage, as every screen has done since F0. The client
+   * preview runs this way, and will until B7 switches the frontend over.
+   * `api`  — the real server. Only then may the proxy turn signed-out visitors away, because
+   * only then does a session live in a cookie the server can see (B2.7, B7.1).
+   *
+   * Without this flag, adding server-side route protection would immediately bounce every
+   * visitor of the mock build — including the client, mid-review.
+   */
+  AUTH_MODE: z.enum(["mock", "api"]).default("mock"),
+
   /** Search engines are shut out everywhere until production turns this on (B9.5). */
   SITE_ALLOW_INDEXING: z
     .enum(["true", "false"])
@@ -31,15 +44,35 @@ export const appEnvSchema = z.object({
     .transform((v) => v === "true"),
 });
 
-export const dbEnvSchema = z.object({
-  /** Postgres connection string. Local dev points at the Docker container (docs/LOCAL_DEV.md). */
-  DATABASE_URL: z
+const postgresUrl = (what: string) =>
+  z
     .string()
     .min(1)
     .refine((v) => v.startsWith("postgres://") || v.startsWith("postgresql://"), {
-      message: "must be a postgres:// or postgresql:// connection string",
-    }),
+      message: `${what} must be a postgres:// or postgresql:// connection string`,
+    });
+
+export const dbEnvSchema = z.object({
+  /**
+   * How the **running application** connects: as a non-superuser role that row-level
+   * security actually applies to (BD5). Local dev points at the Docker container
+   * (docs/LOCAL_DEV.md).
+   */
+  DATABASE_URL: postgresUrl("DATABASE_URL"),
 });
+
+/**
+ * How **migrations and the seed script** connect: as the schema owner, which may create and
+ * alter tables. Deliberately separate from DATABASE_URL — an owner connection bypasses
+ * row-level security, so the application must never hold one (B1.3).
+ *
+ * Only drizzle-kit and `npm run db:seed` read this; the app never does.
+ */
+export const migrationEnvSchema = z.object({
+  MIGRATION_DATABASE_URL: postgresUrl("MIGRATION_DATABASE_URL"),
+});
+
+export type MigrationEnv = z.infer<typeof migrationEnvSchema>;
 
 export type AppEnv = z.infer<typeof appEnvSchema>;
 export type DbEnv = z.infer<typeof dbEnvSchema>;

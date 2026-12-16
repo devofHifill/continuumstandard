@@ -181,7 +181,13 @@ A context diagram shows **who** and **what** the system talks to, without showin
 
 ## 5. LLD of Continuum-Standard
 
-**📐 Planned**
+**🛠 Built (B1)** — the sketch below is what we planned; the real schema is in
+`web/src/server/db/schema/` (18 tables, 6 enum types) with
+[`src/server/db/README.md`](../web/src/server/db/README.md) explaining the two connections and
+how row-level security is wired. Three things changed in the building of it: primary keys are
+`text` rather than `uuid` (journal #105), the nested option and question lists became real
+tables (#106), and facility-owned tables carry a denormalised `facility_id` held in place by a
+composite foreign key (#107).
 
 ### 5.1 Database schema (the data model)
 
@@ -631,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15. Everything below the foundation (schema, auth, API) is still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so is the database (B1): see §5.1 and §5.16. Authentication and the API (B2–B4) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -705,7 +711,7 @@ differently per deployment needs its own variable. A common beginner bug is
 the staging site.
 
 **4. The local database matches the real one on purpose.** Local development runs Postgres
-**17** in Docker because that is the major version Neon runs. Version drift between a
+**17** in Docker because that is the major version the deployed stacks run. Version drift between a
 developer's machine and production is a classic source of "works on my machine".
 
 The subtle part is **who connects**. Postgres lets a superuser — and a table's owner — bypass
@@ -727,6 +733,50 @@ from one value. Turning on search indexing at launch (B9.5) is likewise one vari
 deployment step that needs a code change is a deployment step that can be forgotten, reviewed
 badly, or done differently in two places.
 
+### 5.16 Tenant isolation in the database (B1.3)
+
+**🛠 Built (B1)** — §5.3 described the rule; this is how the database itself now enforces it,
+independently of any application code. Two locks, as decided in BD5.
+
+**The problem with pooled connections.** The obvious way to tell Postgres who is asking is to
+connect as that person. But a web app shares a handful of connections between thousands of
+requests, so the database user says nothing about the caller. Instead each request opens a
+transaction and declares who it is:
+
+```sql
+SET LOCAL app.user_id     = 'usr-h-l1';
+SET LOCAL app.role        = 'LEARNER';
+SET LOCAL app.facility_id = 'fac-harbor';
+```
+
+`SET LOCAL` is scoped to the transaction, so the setting disappears when it ends and cannot
+leak into the next request that borrows the same connection. Policies read these through small
+helper functions (`app.current_facility_id()`, `app.is_super_admin()`).
+
+**Fail closed.** `current_setting('app.facility_id', true)` returns NULL when nothing was set,
+and every policy compares against it, so a query made without context returns **no rows**.
+Forgetting the context shows up as an empty screen — annoying, findable, and safe. The opposite
+default would return everything.
+
+**Why the owner must not be the app.** Postgres exempts a table's owner from its own policies
+unless the table is set to FORCE. That exemption is useful: migrations and the seed connect as
+the owner and legitimately write across every facility. It is also a trap, because an app that
+connects as the owner is silently exempt too. So there are two connection strings, and the
+application's role owns nothing.
+
+**The one escape hatch.** Signing in has to read `users` before any session exists, so there is
+no facility to scope by. The authentication code — and only it — sets `app.auth_context = 'on'`,
+which widens the SELECT policies on `users`, `sessions` and `auth_tokens`. Naming it, rather
+than leaving login unprotected, makes it one grep to audit.
+
+**What this does not cover.** RLS narrows to the *facility*; "a learner sees only their own
+progress" is authorisation and stays in the repository layer. And the quiz answer key cannot be
+protected this way at all: whether a learner may see it depends on whether they have passed,
+and the server's own scoring query needs it regardless. That stays an API rule.
+
+*Interview phrase: "defence in depth — the application filters by tenant, and the database
+refuses to return another tenant's rows even if the application forgets."*
+
 ### 5.7 Edge cases
 
 | Situation | Handling |
@@ -739,6 +789,129 @@ badly, or done differently in two places.
 | Connection drops while browsing | Error message + **Try again**; user stays signed in (F7) |
 | Opening another facility's learner by URL | "Learner not found" — 404, no hint it exists, no retry button (F7) |
 | A page crashes | Error boundary shows "Something went wrong" with Try again; the app shell keeps working (F7) |
+
+---
+
+### 5.17 Authentication, end to end (B2) 🛠 Built
+
+Everything below runs and has been exercised over HTTP against the real database.
+
+#### The two kinds of secret, and why they are hashed differently
+
+| | Password | Session / link token |
+|---|---|---|
+| Comes from | a person | `randomBytes(32)` |
+| Guessable? | yes — short, reused, predictable | no — 256 bits |
+| Checked | once per sign-in | on every request |
+| Hashed with | **argon2id**, m=19456, t=2, p=1 | **SHA-256** |
+| Why | deliberately slow (~40 ms), so guessing is hopeless | must be fast; there is nothing to guess |
+
+Both are hashed in the database, for the same reason: a stolen backup should contain nothing
+that can be presented as a credential.
+
+#### Why sessions are rows, not JWTs
+
+The product requires that deactivating someone ends their access **now**. A JWT stays valid
+until it expires, because nothing looks at it again; making it revocable means keeping a
+blocklist — a session table in disguise. So: an opaque token in a cookie, a row in `sessions`,
+and the account re-read on every request. Verified by deactivating a signed-in learner, whose
+very next request came back 401 with their session rows deleted.
+
+The cost is one database read per request, which was needed anyway to know who is asking.
+
+#### Not leaking who has an account
+
+This matters more here than in most products: "does this person work at a
+behavioural-health facility" is sensitive on its own. Four paths could have leaked it, and all
+four are closed:
+
+| Path | How it could leak | What it does now |
+|---|---|---|
+| Sign-in | a different message per failure | one message for all five failures |
+| Sign-in timing | unknown email returns in 1 ms, a real one in ~20 ms | unknown emails verify against a well-formed dummy hash — measured 167 ms vs 179 ms over HTTP |
+| Forgot password | "no account with that email" | always 200 `{ok:true}`, even when rate-limited |
+| Invite / reset links | "expired" vs "already used" vs "unknown" | one message for all four states |
+
+The timing one is the instructive case, and not in the way I first assumed. The dummy hash
+must be **well-formed** argon2 with the same parameters — but it need not be a hash of any real
+password. Measured, median of 9 with a warm-up:
+
+| Dummy hash | Cost of verifying against it |
+|---|---|
+| a real hash | 19.7 ms |
+| made-up, correctly shaped | 19.7 ms |
+| a junk string (`"not-a-hash"`) | 0.0 ms |
+
+argon2 parses the parameters and salt, does the work, and only then compares, so provenance is
+irrelevant and shape is everything. A junk placeholder is the thing that would recreate the
+leak. `password.test.ts` asserts the ratio against a real verification and was mutation-tested
+both ways.
+
+#### The cookie, attribute by attribute
+
+| Attribute | What it prevents |
+|---|---|
+| `httpOnly` | JavaScript cannot read the session, so an XSS flaw cannot steal it |
+| `secure` | never sent over plain HTTP (off on localhost, which has no certificate) |
+| `sameSite=lax` | not sent on cross-site POSTs — this is most of CSRF defence |
+| `path=/` | covers the whole app |
+| `__Host-` prefix | the browser refuses the cookie unless it is Secure, `path=/` and has no Domain, so a subdomain cannot write a session cookie for the parent domain |
+
+Why `lax` and not `strict`: a learner following an invite link from their email should arrive
+signed in. `strict` would drop the cookie on that first navigation.
+
+#### CSRF without tokens
+
+`SameSite=lax` already means a forged cross-site POST arrives without the cookie, so it fails
+as unauthenticated. An `Origin` check is added as cheap defence in depth. No hidden token
+field — which is only safe because of one rule: **no GET endpoint may change anything**.
+Verified: `origin: https://evil.example` → 403, the app's own origin → 200.
+
+#### Where the authorization decision actually lives
+
+```
+browser → proxy.ts ─── optimistic: is there a cookie at all?  → redirect if not
+        → route handler ─── authoritative: resolveSession()
+             → is the session row there and unexpired?
+             → is the account still ACTIVE, its facility still on?
+                  → repository, inside withRequestContext(...)
+                       → Postgres row-level security has the final say
+```
+
+Three layers, deliberately unequal. Next's docs say Proxy "should not be used as a full
+session management or authorization solution" — it runs before every request and cannot query
+the database, so it only rules out the certain case. A forged cookie sails past it and dies in
+the route handler. And even a route handler with a bug cannot read another facility's rows,
+because the database refuses.
+
+**This is what defence in depth looks like in practice:** not three copies of the same check,
+but three checks with different costs, different certainty, and the strictest one closest to
+the data.
+
+#### Rate limiting
+
+Counted honestly over a sliding window — one row per attempt — rather than with a per-key
+counter, because a counter lets a burst either side of a window boundary through at twice the
+limit. Login allows 10 per 15 minutes per email *and* 50 per 15 minutes per IP: the first stops
+one account being ground through a password list, the second stops one host working through a
+list of accounts. A success clears the counter, so a typo never costs anyone.
+
+Buckets are stored **hashed**, so the table never becomes a record of who tried to sign in from
+where.
+
+#### The bug worth remembering
+
+The password reset passed every obvious check — the link was accepted, spent, a session came
+back — and changed nothing. Under row-level security, an UPDATE the policy disallows affects
+**zero rows without raising anything**, and the auth context widens only the SELECT policies.
+
+Two things came out of it. The fix: pass the user's own id into the context, so the ordinary
+"you may update your own row" policy applies, with no write policy widened for anyone else.
+And the habit: the repository now asserts the affected row count, because under RLS "the
+statement ran" is not "the row changed".
+
+It was caught by a test that asked whether the new password could sign in, not whether the
+endpoint returned 200.
 
 ---
 
@@ -968,7 +1141,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 89 | 2026-11-24 | LLD | Tenant isolation in two layers: scoped repositories + Postgres row-level security | Defence in depth for the worst failure (data leak between facilities) | App-layer checks only |
 | 90 | 2026-11-24 | LLD | One contract test suite run against both the mock and the real API | Proves the switch is safe; reuses 74 existing tests | New API tests from scratch |
 | 91 | 2026-11-24 | HLD | PostgreSQL + Drizzle ORM with migrations in git | Relational data with strict integrity; typed queries close to SQL; no manual production changes | MongoDB; Prisma |
-| 92 | 2026-11-24 | HLD | Managed hosting: Vercel (app) + Neon/Supabase (Postgres); separate dev / staging / production | Fast setup, SSL included, preview links for client review | AWS ECS + RDS (more control, more work) |
+| 92 ⟶ superseded by #123 | 2026-11-24 | HLD | Managed hosting: Vercel (app) + Neon/Supabase (Postgres); separate dev / staging / production | Fast setup, SSL included, preview links for client review | AWS ECS + RDS (more control, more work) |
 | 93 | 2026-11-24 | HLD | Mux for video (HLS, signed playback, captions); S3-compatible storage for files | The player already speaks HLS; signed URLs limit viewing to assigned learners | AWS MediaConvert + CloudFront |
 | 94 | 2026-11-24 | LLD | Zod schemas validate every API input, shared with the forms | One source of truth for input rules | Hand-written checks per endpoint |
 | 95 | 2026-11-24 | LLD | Rate limits + Turnstile on public and login endpoints; Sentry, uptime checks and a tested backup restore | Public endpoints are the attack surface; a backup you've never restored isn't a backup | Rely on hosting defaults |
@@ -977,10 +1150,31 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 98 | 2026-12-16 | LLD | Server-only code sealed off by **two** guards: `import "server-only"` in every module of `web/src/server/`, plus an ESLint rule banning `@/server/*` imports from `src/components/**` and `src/lib/**` | The build-time guard is the real guarantee but reports late; the lint rule reports as you type. One is safe, the other is fast | Rely on convention and code review; lint rule only |
 | 99 | 2026-12-16 | LLD | Environment variables validated by Zod schemas, **split by concern** (app settings vs database) and parsed **lazily** | One all-or-nothing schema would fail a build of purely public pages for want of a database URL; lazy parsing keeps an unused import free | One schema validated eagerly at import; read `process.env` directly at each use |
 | 100 | 2026-12-16 | LLD | Added our own `APP_ENV` (`local` / `preview` / `staging` / `production`) alongside `NODE_ENV` | `NODE_ENV` is `production` for preview, staging *and* production, so it cannot say which deployment this is — the classic cause of a staging site getting indexed | Infer the environment from the hostname; use `VERCEL_ENV` (ties us to one host) |
-| 101 | 2026-12-16 | LLD | Local Postgres pinned to **17**, the same major version Neon runs, in Docker with a named volume | Version drift between a developer's machine and production is a standing source of "works on my machine" | Whatever `postgres:latest` gives; install Postgres natively on Windows |
+| 101 | 2026-12-16 | LLD | Local Postgres pinned to **17**, the same major version the deployed stacks run, in Docker with a named volume | Version drift between a developer's machine and production is a standing source of "works on my machine" | Whatever `postgres:latest` gives; install Postgres natively on Windows |
 | 102 | 2026-12-16 | LLD | The local database creates a **second, non-superuser role** (`continuum_app`) for the app to connect as; migrations run as the owner | Postgres lets superusers and a table's owner bypass row-level security. Developing as the owner would make every isolation policy *appear* to work locally while protecting nothing | One role everywhere (simpler, and silently wrong) |
-| 103 | 2026-12-16 | HLD | Two **separate Neon projects** for staging and production, not two branches of one project | Branches share an access and billing boundary; a mistaken branch reset would be one click from production data | One project, two branches (cheaper, less isolated) |
+| 103 ⟶ carried into #123 | 2026-12-16 | HLD | Two **separate Neon projects** for staging and production, not two branches of one project | Branches share an access and billing boundary; a mistaken branch reset would be one click from production data | One project, two branches (cheaper, less isolated) |
 | 104 | 2026-12-16 | LLD | The site's own origin comes from `SITE_BASE_URL` and is given to Next.js once as `metadataBase`; page metadata holds only relative paths | Canonical URLs, `og:url` and sitemap entries then derive from one value, and launch (B9.5) becomes a configuration change rather than a code change | Keep the origin as a constant in the source and edit it at launch |
+| 105 | 2026-12-16 | LLD | Primary keys are **`text`**, not `uuid`; the Postgres seed reuses the mock's ids (`fac-harbor`, `mod-intake`) | The 74 tests written against the mock hardcode those ids in 46 places; reusing them lets those tests become the contract suite for the real API (BD12) without a rewrite, and makes `psql` output readable. Runtime ids are a prefix + 128 random bits | `uuid` with `gen_random_uuid()` — conventional and smaller, but costs rewriting the tests to look records up by email or title |
+| 106 | 2026-12-16 | LLD | Checkpoint options, assessment questions, answer options and attempt answers are **tables**, not JSON columns, even though the frontend types nest them | A learner's answer must point at a specific option with a foreign key. That is what turns "content a learner has answered cannot be deleted" into a rule the database enforces, instead of a check the application hopes to remember | `jsonb` columns mirroring the TypeScript shape (fewer joins, no integrity) |
+| 107 | 2026-12-16 | LLD | Facility-owned tables carry a **denormalised `facility_id`**, kept honest by a composite foreign key `(user_id, facility_id) → users(id, facility_id)` | A row-level-security policy has to judge every row; joining to `users` each time is slow and awkward inside a policy. The composite FK means Postgres itself refuses a row whose facility disagrees with its user's — the speed of denormalisation with the guarantee of normalisation | Derive the facility through a join in every policy; trust the application to write the right value |
+| 108 | 2026-12-16 | LLD | The request's identity reaches the database through `SET LOCAL app.user_id / app.role / app.facility_id`, read by `app.*` helper functions in the policies | One pooled connection serves many requests, so the caller cannot be the database user. `SET LOCAL` is scoped to the transaction, so nothing leaks into the next request that borrows the connection | A connection per user (exhausts the pool); pass the facility as a parameter to every query and trust it |
+| 109 | 2026-12-16 | LLD | RLS **fails closed**: with no context set, `current_setting(..., true)` is NULL and every policy denies, so a query returns no rows | Forgetting to set the request context then shows up as an empty screen — a visible bug — instead of a silent cross-tenant data leak, which is the worst failure this product has | Default to permissive when no context is set (convenient, catastrophic) |
+| 110 | 2026-12-16 | LLD | Two database connections: the app uses a **non-superuser** role, migrations and the seed use the **owner** | Postgres exempts a table's owner from its own policies. One connection for both would mean either the app bypasses RLS, or the seed cannot write across facilities. Splitting them makes the policies real in development, not just in production | A single `DATABASE_URL` as owner (every isolation policy would appear to pass locally and protect nothing) |
+| 123 | 2026-12-16 | HLD | **Hosting moved from Vercel + Neon to the Hostinger VPS**, database included: app and Postgres as Docker containers behind the Traefik already running there | The team operates that box daily and the pattern is proven on this app by the client preview. A long-running Node process also suits a database-backed app better than serverless — the `pg` pool just works, with none of the connection-pooling workarounds Neon exists to solve. One bill, no egress, no vendor lock-in, and the data stays under the team's control. Decision #103's reasoning carries over: **two separate stacks with their own Postgres containers and volumes**, not two databases in one server | Vercel + Neon (managed backups and per-PR preview deploys, at the cost of a second vendor); AWS ECS / RDS |
+| 124 | 2026-12-16 | HLD | Self-hosting the database makes **backups a blocking task**, not a launch-day one: B9.2 must be done before any real client data lands | This is the honest price of #123. A managed database makes point-in-time restore a settings page; self-hosted, it is a dump job, an **off-box** copy, a retention policy and a restore somebody has actually rehearsed. The decision was taken knowingly, so the condition is recorded with it rather than discovered later | Treat backups as a launch checklist item (how data gets lost) |
+| 125 | 2026-12-16 | LLD | The database container publishes **no port**; the app reaches it over the Docker network by service name | On a shared box the difference between "bound to localhost" and "bound to 0.0.0.0" is the difference between private and public. This VPS has had an exposed Redis port before, so it is verified rather than assumed. It also means no TLS is needed on that hop, because it never leaves the host | Publish 5432 and firewall it (one misconfigured rule from exposure) |
+| 112 | 2026-12-16 | LLD | Passwords are hashed with **argon2id** (m=19456, t=2, p=1), sessions and links with **SHA-256** | Different jobs. A password is short, human-chosen and guessable, so hashing must be deliberately slow — about 40 ms, which makes a guessing attack hopeless. A token is 256 bits of randomness with nothing to guess, and it is looked up on every single request, so it must be fast | One algorithm for both (either logins crawl, or passwords are cheap to crack) |
+| 113 | 2026-12-16 | HLD | Sessions are **opaque tokens in a database table**, not JWTs | "Deactivate this learner and they lose access immediately" is a product requirement, and a JWT is valid until it expires because nothing checks it again. A row can be deleted. The cost is a database read per request, which is the same read already needed to know who is asking | Stateless JWTs (faster, but revocation needs a blocklist — a session table wearing a disguise) |
+| 114 | 2026-12-16 | LLD | The browser holds the token; the database stores only its **SHA-256 hash** | A stolen database backup then contains nothing that can be presented as a credential. The same reasoning as passwords, applied to the thing that stands in for a password | Store tokens as they are (a leaked backup is a leaked set of live sessions) |
+| 115 | 2026-12-16 | LLD | **Every** sign-in failure returns one message, and unknown emails pay the cost of a real hash verification | Five distinguishable failures would let anyone test which addresses have accounts here. For a behavioural-health employer, "does this person work there" is itself sensitive. The message closes the obvious leak; the levelled timing closes the subtle one | Specific messages like "no account with that email" (kinder to the honest user, an enumeration oracle for everyone else) |
+| 116 | 2026-12-16 | LLD | The timing defence verifies against a **well-formed** argon2id hash with the same parameters | argon2 parses the parameters and salt, does the work, then compares — so a correctly shaped hash costs full price whether or not it came from a real password (19.7 ms either way, measured). A **malformed** string is rejected before any work and returns in 0.0 ms, which would reopen the gap. The shape is what matters; using a hash of a throwaway password is just the easiest way to guarantee it | A junk placeholder such as `"dummy"` (returns instantly, leaks exactly what this hides) |
+| 117 | 2026-12-16 | LLD | A link is spent with `UPDATE … WHERE used_at IS NULL` **in the same transaction** as the password change | That one clause is what makes it single-use when two requests arrive together: both try to claim the row, exactly one succeeds. Reading first and updating after would let both through | Check-then-update (a race that lets one link be used twice) |
+| 118 | 2026-12-16 | LLD | During an invite or reset the request context is set to **that user's own id**, so the ordinary "you may update your own row" policy applies | The auth context widens only the SELECT policies, so the password UPDATE silently affected zero rows. Rather than widen a write policy for everyone, the person who just proved they hold the link is treated as the caller — and the claim and the password change stay in one transaction | Add `auth_context` to the users UPDATE policy (widens writes for a context meant only for reading) |
+| 119 | 2026-12-16 | LLD | Rate limiting counts **one row per attempt over a sliding window**, in Postgres, with hashed buckets | A per-key counter is cheaper but lets a burst either side of a window boundary through at twice the limit. Login volume is tiny, so honest counting costs nothing. Postgres because it is already here, survives restarts, and is shared across serverless instances, which an in-process `Map` is not. Hashing the bucket keeps the table from becoming a log of who tried to sign in from where | Fixed-window counters (a known hole); an in-memory map (does not survive a restart or a second instance); Redis (another service to run) |
+| 120 | 2026-12-16 | HLD | CSRF is handled by **`SameSite=lax` plus an Origin check**, with no token in any form | SameSite is the real defence: a cross-site POST does not carry the cookie, so the request arrives unauthenticated and fails on its own. The Origin check is cheap defence in depth. A token pair would add a round trip and a moving part for no gain — provided no GET endpoint ever changes anything, which is now a rule | Double-submit CSRF tokens (standard, but here it is ceremony around a defence that already works) |
+| 121 | 2026-12-16 | HLD | The proxy performs an **optimistic** check only; the authoritative one lives in the route handlers | Next's own docs say Proxy "should not be used as a full session management or authorization solution": it runs before every matched request and cannot query the database. "No cookie at all" is certainly signed out and can be redirected cheaply; everything else must be decided where the data is | Full authorization in the proxy (either slow, or a check that trusts an unverified cookie) |
+| 122 | 2026-12-16 | HLD | Route protection is **behind `AUTH_MODE`, defaulting to `mock`** | The screens still read from the browser's localStorage, where the server cannot see a session. Switching enforcement on now would redirect every visitor of the mock build to the login page — including the client, mid-review. The flag makes the cutover a deliberate step in B7.1 instead of a surprise | Enforce immediately (breaks the preview awaiting sign-off); leave the proxy unwritten until B7 (the design decision gets made under time pressure later) |
+| 111 | 2026-12-16 | LLD | Row-level security lives in a **hand-written migration**, not in the Drizzle schema | drizzle-kit does not model policies or grants, so keeping them in SQL means it will neither drop nor recreate them. The trade-off is explicit: `ALTER DEFAULT PRIVILEGES` grants a future table row access automatically, but a new facility-owned table gets **no policy** until someone writes one | Declare policies with `pgPolicy` in TypeScript (drift between what Drizzle thinks exists and what does) |
 
 ---
 
@@ -988,6 +1182,24 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-16 | **Two checks agreeing proves nothing when they fail the same way.** I believed the deployment scripts had been committed with CRLF endings, because two separate checks said so: `grep -c $'\r'` reported 76, and a Python byte count agreed. Both were wrong, and wrong *identically* — each had lost a backslash passing through a shell heredoc, so one counted every line in the file (76 was simply its line count) and the other searched for the literal two-character text `\r\n`. They looked independent; they shared a failure mode. An `od -c` dump of the raw bytes settled it in one command. **Cross-checks are only independent if they do not share a mechanism** — and when a measurement must be right, read the bytes rather than something derived from them. |
+| 2026-12-16 | **A plausible number is the dangerous kind of wrong.** "76 CR bytes" was believable enough to act on for several steps; had the broken check returned 0 or a million I would have questioned it immediately. The habit that would have caught it in seconds is the one from the argon2 mutation test: run the check against a case you *know* is bad and a case you *know* is good before trusting what it says about the case in question. A measuring instrument needs calibrating too — see [the mutation-testing lesson](#10-lessons-learned-living-record) above. |
+| 2026-12-16 | **The real bug was the quiet one next door.** While chasing line endings that were never wrong, the genuine defect sat in plain sight in the same output: the scripts were staged as mode `100644`, because Windows Git does not record `chmod +x`. Cron on the VPS would have failed with "Permission denied" — a problem that only shows up in production, at 3am. Noise about an imagined fault is also cover for a real one; read the whole output, not just the part you are arguing with. |
+| 2026-12-16 | **Row-level security turns a forbidden write into a silent no-op, not an error.** The password reset returned a session, spent the link, and changed nothing: the policy refused the UPDATE and Postgres reported `UPDATE 0` without complaint. An end-to-end test caught it only because it checked the *consequence* — can the new password sign in? — rather than the response. Where a policy governs a write, assert the affected row count; "the statement ran" is not "the row changed". |
+| 2026-12-16 | **Test the outcome, not the response.** Every endpoint in this phase answered correctly while one of them did nothing at all. The check that found it was logging in with the new password afterwards. A 200 is the server's opinion of what happened. |
+| 2026-12-16 | A catch-all `catch` around framework code will eventually swallow the framework's own control flow. Next signals `redirect()`, `notFound()` and request-time API bail-outs **by throwing**, so my error handler logged a prerender bail-out from `cookies()` as an application error. `unstable_rethrow` exists for this; the general habit is to re-throw what you do not recognise rather than convert everything into a 500. |
+| 2026-12-16 | **An architecture decision is only cheap to reverse if nothing depends on the vendor.** Moving hosting from Vercel + Neon to a self-managed VPS — after B0, B1 and B2 were built — changed no application code at all, because the API lives inside the app behind a framework-free service layer (BD1) and nothing uses a provider-specific API. `DATABASE_URL` simply points somewhere else. The discipline that made it free was refusing provider conveniences while they still looked free. |
+| 2026-12-16 | **I measured once, drew a conclusion, and wrote it into four documents before checking it.** A single unwarmed sample showed 33 ms for a made-up dummy hash against 42 ms for a real one, so I concluded that argon2 short-circuits on a fabricated hash. It does not: with a warm-up and nine samples, both cost 19.7 ms, and only a *malformed* string returns early (0.0 ms). The claim had already reached the code comments, the plan, this journal and a pull request description. One measurement is an anecdote — warm up, repeat, take the median, and be slower to write a finding down than to find it. |
+| 2026-12-16 | **A test that asserts wall-clock time tests the machine.** My timing guard required more than 10 ms; locally argon2 took ~28 ms and it passed, on CI it took 8 ms and it failed. The property worth asserting was relative all along — that an unknown email costs about as much as a real verification — which holds on any hardware. |
+| 2026-12-16 | **Mutation-test a test whose job is to catch a specific regression.** I broke the dummy hash deliberately to see the guard fire, and learned that my first version did not catch the case I wrote it for, while it did catch a different and more realistic one. A guard nobody has seen fail is a guess. (And the first attempt at that mutation silently matched nothing — `sed` against a string full of `$`. Check that your mutation landed before trusting what the test says.) |
+| 2026-12-16 | A lint rule caught a naming hazard I would not have: a helper called `useSecureCookies` is read as a React Hook by `rules-of-hooks`. In a codebase with a convention, a name is part of the interface — `cookiesAreSecure` says the same thing and cannot be misread by tools or people. |
+| 2026-12-16 | `import "server-only"` does its job too well for scripts and tests: it throws anywhere that is not a React server runtime, including `tsx` and Vitest. Both needed an explicit opt-in — `--conditions=react-server` for the seed, an alias to a stub for Vitest — which is better than weakening the guard, since the guard is what keeps server code out of the browser bundle. |
+| 2026-12-16 | A security control is only proven by trying to break it as the role that will face it. Connecting as `continuum_app` and attempting the attacks — read another facility, move a learner across facilities, assign training inside someone else's facility, run DDL — turned "we wrote policies" into "the policies refuse these five things". Reading the SQL would have proved nothing. |
+| 2026-12-16 | My first attempt to test the composite foreign key hit the *primary key* instead: the user/module pair I picked already had a row, so the insert failed for the wrong reason and looked like a pass. A negative test that fails for an unintended reason is a false negative — check the error, not just that there was one. |
+| 2026-12-16 | `pg_stat_user_tables.n_live_tup` is updated asynchronously, so a seed that had just written 130 rows reported zero everywhere and looked broken. For "did my write land?", count the rows; the statistics views are for planning, not for proof. |
+| 2026-12-16 | Denormalisation does not have to mean drift. Copying `facility_id` onto child tables for fast policy checks would normally risk disagreeing with `users`, but a composite foreign key to `users(id, facility_id)` makes the disagreement *impossible* rather than merely unlikely. Look for a constraint that makes the invariant true, instead of code that maintains it. |
+| 2026-12-16 | Postgres lets a table's **owner** ignore its own row-level security. Any local setup that connects as the owner will show every isolation policy working while the deployed app is unprotected — which is why the app and the migrations now use different roles. |
+| 2026-12-16 | A check that passes locally and fails in CI usually means the local machine has a file the repository does not. Here `tsc` needed Next's generated `LayoutProps` types from `.next/types` — git-ignored, present locally from earlier builds, absent on a fresh checkout. Test a build command the way CI sees the world: delete the generated and ignored files first. |
 | 2026-12-16 | Scaffolding is a design task, not a chore. Deciding *where server code may be imported from* and *what happens when a variable is missing* before writing any feature means those answers are enforced by tools rather than remembered by people. |
 | 2026-12-16 | Postgres superusers and table owners **bypass row-level security**. A local setup that connects as the owner would show every tenant-isolation policy passing while the deployed app was unprotected. The local database now creates a non-superuser role for exactly this reason — test a security control as the role that will actually face it. |
 | 2026-12-16 | `NODE_ENV` has three values and cannot distinguish preview, staging and production — all three are `production`. Anything that must differ per deployment needs its own variable. |

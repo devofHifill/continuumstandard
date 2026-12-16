@@ -29,16 +29,39 @@ The UI hides things a user can't do, but that is for convenience only. The serve
 Each `DataService` method becomes one endpoint. The paths below are a suggestion. Who can call each one is the part that matters.
 "Own facility" means the facility comes from the **session**, never from the request.
 
+### Base path and response shape (as built)
+
+Everything lives under **`/api/v1`**, so the suggested `POST /auth/login` below is
+`POST /api/v1/auth/login`. Two shapes, and only two:
+
+```jsonc
+// success
+{ "session": { "userId": "...", "role": "FACILITY_ADMIN", "facilityId": "...", "name": "...", "email": "..." } }
+
+// failure — `code` is exactly one of the five ServiceErrorCode values
+{ "error": { "code": "UNAUTHENTICATED", "message": "That email and password don't match an active account." } }
+```
+
+`message` is written to be shown to the user as it is. Status codes: 401 UNAUTHENTICATED,
+403 FORBIDDEN, 404 NOT_FOUND, 422 VALIDATION, 500/503 NETWORK.
+
+The session arrives in an httpOnly cookie, so the browser sends it automatically — the client
+never reads or stores a token. Requests must therefore be made with credentials included, and
+every non-GET must come from the app's own origin (CSRF, B2.8).
+
+**Auth endpoints are built and verified (B2).** The rest of this document is still the
+specification.
+
 ### Auth & profile
 | Method | Suggested endpoint | Who | Notes |
 |---|---|---|---|
-| `login` | `POST /auth/login` | anyone | Same error for wrong email and wrong password. Blocked if the user is INVITED/DEACTIVATED or their facility is inactive |
-| `logout` | `POST /auth/logout` | signed in | Invalidate the session server-side |
-| `getSession` / `refreshSession` | `GET /auth/session` | signed in | The UI re-checks on load and on focus; return 401 if the account or facility was switched off since sign-in |
-| `requestPasswordReset` | `POST /auth/password-reset` | anyone | **Always 200**, whether or not the email exists (no user enumeration). Rate-limit |
-| `checkAuthToken` | `GET /auth/tokens/:token?purpose=` | anyone | Invite or reset link: unknown, used or expired → the same VALIDATION error |
-| `completeAuthToken` | `POST /auth/tokens/:token` | anyone | Single use. Set the password, activate an INVITED user, then sign in |
-| `changePassword` | `POST /me/password` | signed in | Requires the current password |
+| ✅ `login` | `POST /auth/login` | anyone | Same error for wrong email and wrong password. Blocked if the user is INVITED/DEACTIVATED or their facility is inactive |
+| ✅ `logout` | `POST /auth/logout` | signed in | Invalidate the session server-side |
+| ✅ `getSession` / `refreshSession` | `GET /auth/session` | signed in | The UI re-checks on load and on focus; return 401 if the account or facility was switched off since sign-in |
+| ✅ `requestPasswordReset` | `POST /auth/password-reset` | anyone | **Always 200**, whether or not the email exists (no user enumeration). Rate-limit |
+| ✅ `checkAuthToken` | `GET /auth/tokens/:token?purpose=` | anyone | Invite or reset link: unknown, used or expired → the same VALIDATION error |
+| ✅ `completeAuthToken` | `POST /auth/tokens/:token` | anyone | Single use. Set the password, activate an INVITED user, then sign in |
+| ✅ `changePassword` | `POST /me/password` | signed in | Requires the current password |
 | `updateMyProfile` | `PATCH /me` | signed in | Name and job title only. Email and role can't be changed here |
 
 ### Public website
