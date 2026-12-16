@@ -15,13 +15,19 @@
  * cannot do this, which is the point.
  *
  * Safe to re-run: it clears the tables it owns first. It refuses to run against production.
+ *
+ * Run it through `npm run db:seed`, which passes `--conditions=react-server`. Without that,
+ * importing anything under `src/server` fails: those modules carry an `import "server-only"`
+ * guard whose whole job is to blow up outside a server runtime, and a plain `tsx` process does
+ * not present itself as one.
  */
 import { fileURLToPath } from "node:url";
 import { loadEnvConfig } from "@next/env";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { createSeed } from "../src/lib/data/mock/seed";
+import { createSeed, DEMO_PASSWORD } from "../src/lib/data/mock/seed";
+import { hashPassword } from "../src/server/auth/password";
 import { appEnvSchema, migrationEnvSchema } from "../src/server/env.schema";
 import * as schema from "../src/server/db/schema";
 
@@ -90,6 +96,11 @@ async function main() {
       })),
     );
 
+    // Every seeded account that is not still INVITED shares one demo password, hashed with
+    // argon2id exactly as a real one would be (B2.1). Hashing deliberately costs ~40 ms, so
+    // the hash is computed once and reused rather than per user.
+    const demoHash = await hashPassword(DEMO_PASSWORD);
+
     await tx.insert(schema.users).values(
       seed.users.map((u) => ({
         id: u.id,
@@ -99,9 +110,9 @@ async function main() {
         email: u.email,
         jobTitle: u.jobTitle ?? null,
         status: u.status,
-        // Left null on purpose: argon2id hashing arrives with B2.1. Until then nobody can
-        // sign in to the Postgres-backed app, and a fake hash would be worse than none.
-        passwordHash: null,
+        // INVITED means "has not set a password yet", which is precisely why such an account
+        // cannot sign in until it follows its invite link (D8).
+        passwordHash: u.status === "INVITED" ? null : demoHash,
         createdAt: at(u.createdAt),
       })),
     );
@@ -283,10 +294,10 @@ async function main() {
     );
   });
 
-  // Not seeded, deliberately:
-  //   credentials — argon2id hashing belongs to B2.1; a placeholder hash would be a lie.
-  //   authTokens and outbox — the mock's demo inbox exists so a browser demo can open an
-  //     invite link without a mail server. Real tokens are hashed and emailed (B2.4, B6.2).
+  // Not seeded, deliberately: authTokens and outbox. The mock's demo inbox exists so a
+  // browser demo can open an invite link without a mail server; real tokens are random,
+  // hashed and emailed (B2.4, B6.2). An INVITED account therefore needs a fresh invite link
+  // from an admin before it can be used.
   // Real COUNT(*), not pg_stat_user_tables — those counters are updated asynchronously and
   // read as zero immediately after a load, which makes a successful seed look like a failure.
   const counts = await db.execute<{ table_name: string; rows: string }>(sql`
@@ -304,7 +315,7 @@ async function main() {
   for (const row of counts.rows) {
     console.log(`  ${String(row.table_name).padEnd(24)} ${row.rows}`);
   }
-  console.log("\nPasswords are not seeded — B2.1 adds argon2id hashing.");
+  console.log(`\nActive accounts share the demo password (argon2id hashed); INVITED accounts have none.`);
 }
 
 main()

@@ -24,6 +24,19 @@ export const appEnvSchema = z.object({
     // TODO (B9.5 / client): replace once apex vs www is chosen for thecontinuumstandard.com.
     .default("https://www.continuum-standard.com"),
 
+  /**
+   * Which backend the app's own screens talk to.
+   *
+   * `mock` — the browser's localStorage, as every screen has done since F0. The client
+   * preview runs this way, and will until B7 switches the frontend over.
+   * `api`  — the real server. Only then may the proxy turn signed-out visitors away, because
+   * only then does a session live in a cookie the server can see (B2.7, B7.1).
+   *
+   * Without this flag, adding server-side route protection would immediately bounce every
+   * visitor of the mock build — including the client, mid-review.
+   */
+  AUTH_MODE: z.enum(["mock", "api"]).default("mock"),
+
   /** Search engines are shut out everywhere until production turns this on (B9.5). */
   SITE_ALLOW_INDEXING: z
     .enum(["true", "false"])

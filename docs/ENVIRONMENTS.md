@@ -41,6 +41,7 @@ Validated by `web/src/server/env.schema.ts`. Run `npm run check:env` to test a s
 | `DATABASE_URL` | Docker container | — | Neon staging | Neon production | Neon requires `?sslmode=require` |
 | `SITE_BASE_URL` | `http://localhost:3000` | `https://continuum.fillforge.cloud` | staging URL | live domain | no trailing slash |
 | `SITE_ALLOW_INDEXING` | `false` | `false` | `false` | `true` | |
+| `AUTH_MODE` | `mock` | `mock` | `mock` | `mock` | Becomes `api` everywhere at B7.1, when the screens stop reading from localStorage. Until then `api` would redirect every visitor to `/login` |
 | `NEXT_PUBLIC_DEMO_TOOLS` | `true` | `true` | `false` | `false` | baked into the bundle at build time (B7.4) |
 
 Variables added by later phases — Mux (B5), the email provider (B6), Turnstile (B6.3),

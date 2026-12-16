@@ -15,6 +15,13 @@
       "when": 1797414842236,
       "tag": "0001_row_level_security",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797416829928,
+      "tag": "0002_rate_limit",
+      "breakpoints": true
     }
   ]
 }
