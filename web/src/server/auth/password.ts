@@ -50,9 +50,21 @@ export async function verifyPassword(storedHash: string | null, password: string
  * and that difference tells an attacker which emails have accounts — the same leak the
  * identical error message exists to prevent (B2.2).
  *
- * This must be a **genuine** argon2id hash. A fabricated one is rejected part-way through
- * parsing and returns measurably sooner (33 ms against 42 ms when measured), which reopens
- * the very gap it is meant to close. It is a hash of a throwaway string and is not a secret.
+ * It must be a **well-formed** argon2id hash with these exact parameters. Measured, with a
+ * warm-up (median of 9):
+ *
+ *   a real hash                        19.7 ms
+ *   a made-up but correctly shaped one 19.7 ms
+ *   a junk string ("not-a-hash")        0.0 ms
+ *
+ * So what matters is the *shape*, not the provenance: argon2 parses the parameters and salt,
+ * does the work, and only then compares. A malformed string is rejected before any work
+ * happens and returns instantly — which would reopen the very gap this closes. Using a hash
+ * of a throwaway password is simply the easiest way to be sure the shape is right. It is not
+ * a secret.
+ *
+ * `password.test.ts` pins this down: replace the constant with a junk string and the test
+ * fails.
  */
 const DUMMY_HASH =
   "$argon2id$v=19$m=19456,t=2,p=1$q8NQbiIxBWsTNmH/VYXkUw$SoQLTtKxG7LIy8OyQ5JY00EmxpXRoObt2DbTHVqYyAo";

@@ -49,14 +49,33 @@ describe("verifyPassword", () => {
 });
 
 describe("wasteTimeLikeAVerification", () => {
-  it("actually costs time, so an unknown email cannot be told apart by timing", async () => {
-    const started = performance.now();
-    await wasteTimeLikeAVerification("anything");
-    const elapsed = performance.now() - started;
+  /** Median of a few runs, since any single timing on a shared CI runner is noise. */
+  async function medianMs(work: () => Promise<unknown>, runs = 5): Promise<number> {
+    const samples: number[] = [];
+    for (let i = 0; i < runs; i++) {
+      const started = performance.now();
+      await work();
+      samples.push(performance.now() - started);
+    }
+    return samples.sort((a, b) => a - b)[Math.floor(runs / 2)]!;
+  }
 
-    // A fabricated dummy hash is rejected during parsing and returns almost at once, which
-    // would reopen the gap this exists to close. 10 ms is well under a real hash (~40 ms)
-    // but far above a parse failure.
-    expect(elapsed).toBeGreaterThan(10);
+  it("costs about as much as a real verification, so timing cannot tell them apart", async () => {
+    const hash = await hashPassword("Correct#Horse1");
+
+    const real = await medianMs(() => verifyPassword(hash, "Wrong#Horse9"));
+    const dummy = await medianMs(() => wasteTimeLikeAVerification("Wrong#Horse9"));
+
+    // The assertion is deliberately **relative**. An earlier version of this test required
+    // more than 10 ms of wall clock and passed locally (~28 ms) while failing on CI, where
+    // the same hash takes 8 ms — a test that depends on how fast the machine is tells you
+    // about the machine, not about the code.
+    //
+    // What matters is the ratio. A *malformed* dummy hash is rejected before argon2 does any
+    // work and returns in roughly 0.07 ms against ~20 ms, which is exactly the leak this
+    // guards against. (A correctly shaped but made-up hash costs full price, so the risk is
+    // a junk constant, not an invented one.) Half the cost of a real verification sits far
+    // above that cliff and far below the noise between two genuine argon2 calls.
+    expect(dummy).toBeGreaterThan(real * 0.5);
   }, SLOW);
 });
