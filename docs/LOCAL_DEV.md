@@ -65,6 +65,16 @@ From B1.3 onward, migrations run as the owner (`continuum`) and the application 
 `continuum_app`, both locally and on Neon, so the policies are exercised the same way
 everywhere.
 
+### Applying the schema
+
+```powershell
+npm run db:migrate   # create the tables, policies and grants
+npm run db:seed      # the same synthetic data the mock backend uses
+```
+
+Full migration workflow, and how row-level security is wired:
+[`web/src/server/db/README.md`](../web/src/server/db/README.md).
+
 ### Opening a psql prompt
 
 ```powershell

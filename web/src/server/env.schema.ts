@@ -31,15 +31,35 @@ export const appEnvSchema = z.object({
     .transform((v) => v === "true"),
 });
 
-export const dbEnvSchema = z.object({
-  /** Postgres connection string. Local dev points at the Docker container (docs/LOCAL_DEV.md). */
-  DATABASE_URL: z
+const postgresUrl = (what: string) =>
+  z
     .string()
     .min(1)
     .refine((v) => v.startsWith("postgres://") || v.startsWith("postgresql://"), {
-      message: "must be a postgres:// or postgresql:// connection string",
-    }),
+      message: `${what} must be a postgres:// or postgresql:// connection string`,
+    });
+
+export const dbEnvSchema = z.object({
+  /**
+   * How the **running application** connects: as a non-superuser role that row-level
+   * security actually applies to (BD5). Local dev points at the Docker container
+   * (docs/LOCAL_DEV.md).
+   */
+  DATABASE_URL: postgresUrl("DATABASE_URL"),
 });
+
+/**
+ * How **migrations and the seed script** connect: as the schema owner, which may create and
+ * alter tables. Deliberately separate from DATABASE_URL — an owner connection bypasses
+ * row-level security, so the application must never hold one (B1.3).
+ *
+ * Only drizzle-kit and `npm run db:seed` read this; the app never does.
+ */
+export const migrationEnvSchema = z.object({
+  MIGRATION_DATABASE_URL: postgresUrl("MIGRATION_DATABASE_URL"),
+});
+
+export type MigrationEnv = z.infer<typeof migrationEnvSchema>;
 
 export type AppEnv = z.infer<typeof appEnvSchema>;
 export type DbEnv = z.infer<typeof dbEnvSchema>;

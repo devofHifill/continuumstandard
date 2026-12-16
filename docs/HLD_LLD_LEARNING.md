@@ -181,7 +181,13 @@ A context diagram shows **who** and **what** the system talks to, without showin
 
 ## 5. LLD of Continuum-Standard
 
-**📐 Planned**
+**🛠 Built (B1)** — the sketch below is what we planned; the real schema is in
+`web/src/server/db/schema/` (18 tables, 6 enum types) with
+[`src/server/db/README.md`](../web/src/server/db/README.md) explaining the two connections and
+how row-level security is wired. Three things changed in the building of it: primary keys are
+`text` rather than `uuid` (journal #105), the nested option and question lists became real
+tables (#106), and facility-owned tables carry a denormalised `facility_id` held in place by a
+composite foreign key (#107).
 
 ### 5.1 Database schema (the data model)
 
@@ -631,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15. Everything below the foundation (schema, auth, API) is still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so is the database (B1): see §5.1 and §5.16. Authentication and the API (B2–B4) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -726,6 +732,50 @@ Next.js as `metadataBase`, so every page's canonical URL, `og:url` and sitemap e
 from one value. Turning on search indexing at launch (B9.5) is likewise one variable. A
 deployment step that needs a code change is a deployment step that can be forgotten, reviewed
 badly, or done differently in two places.
+
+### 5.16 Tenant isolation in the database (B1.3)
+
+**🛠 Built (B1)** — §5.3 described the rule; this is how the database itself now enforces it,
+independently of any application code. Two locks, as decided in BD5.
+
+**The problem with pooled connections.** The obvious way to tell Postgres who is asking is to
+connect as that person. But a web app shares a handful of connections between thousands of
+requests, so the database user says nothing about the caller. Instead each request opens a
+transaction and declares who it is:
+
+```sql
+SET LOCAL app.user_id     = 'usr-h-l1';
+SET LOCAL app.role        = 'LEARNER';
+SET LOCAL app.facility_id = 'fac-harbor';
+```
+
+`SET LOCAL` is scoped to the transaction, so the setting disappears when it ends and cannot
+leak into the next request that borrows the same connection. Policies read these through small
+helper functions (`app.current_facility_id()`, `app.is_super_admin()`).
+
+**Fail closed.** `current_setting('app.facility_id', true)` returns NULL when nothing was set,
+and every policy compares against it, so a query made without context returns **no rows**.
+Forgetting the context shows up as an empty screen — annoying, findable, and safe. The opposite
+default would return everything.
+
+**Why the owner must not be the app.** Postgres exempts a table's owner from its own policies
+unless the table is set to FORCE. That exemption is useful: migrations and the seed connect as
+the owner and legitimately write across every facility. It is also a trap, because an app that
+connects as the owner is silently exempt too. So there are two connection strings, and the
+application's role owns nothing.
+
+**The one escape hatch.** Signing in has to read `users` before any session exists, so there is
+no facility to scope by. The authentication code — and only it — sets `app.auth_context = 'on'`,
+which widens the SELECT policies on `users`, `sessions` and `auth_tokens`. Naming it, rather
+than leaving login unprotected, makes it one grep to audit.
+
+**What this does not cover.** RLS narrows to the *facility*; "a learner sees only their own
+progress" is authorisation and stays in the repository layer. And the quiz answer key cannot be
+protected this way at all: whether a learner may see it depends on whether they have passed,
+and the server's own scoring query needs it regardless. That stays an API rule.
+
+*Interview phrase: "defence in depth — the application filters by tenant, and the database
+refuses to return another tenant's rows even if the application forgets."*
 
 ### 5.7 Edge cases
 
@@ -981,6 +1031,13 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 102 | 2026-12-16 | LLD | The local database creates a **second, non-superuser role** (`continuum_app`) for the app to connect as; migrations run as the owner | Postgres lets superusers and a table's owner bypass row-level security. Developing as the owner would make every isolation policy *appear* to work locally while protecting nothing | One role everywhere (simpler, and silently wrong) |
 | 103 | 2026-12-16 | HLD | Two **separate Neon projects** for staging and production, not two branches of one project | Branches share an access and billing boundary; a mistaken branch reset would be one click from production data | One project, two branches (cheaper, less isolated) |
 | 104 | 2026-12-16 | LLD | The site's own origin comes from `SITE_BASE_URL` and is given to Next.js once as `metadataBase`; page metadata holds only relative paths | Canonical URLs, `og:url` and sitemap entries then derive from one value, and launch (B9.5) becomes a configuration change rather than a code change | Keep the origin as a constant in the source and edit it at launch |
+| 105 | 2026-12-16 | LLD | Primary keys are **`text`**, not `uuid`; the Postgres seed reuses the mock's ids (`fac-harbor`, `mod-intake`) | The 74 tests written against the mock hardcode those ids in 46 places; reusing them lets those tests become the contract suite for the real API (BD12) without a rewrite, and makes `psql` output readable. Runtime ids are a prefix + 128 random bits | `uuid` with `gen_random_uuid()` — conventional and smaller, but costs rewriting the tests to look records up by email or title |
+| 106 | 2026-12-16 | LLD | Checkpoint options, assessment questions, answer options and attempt answers are **tables**, not JSON columns, even though the frontend types nest them | A learner's answer must point at a specific option with a foreign key. That is what turns "content a learner has answered cannot be deleted" into a rule the database enforces, instead of a check the application hopes to remember | `jsonb` columns mirroring the TypeScript shape (fewer joins, no integrity) |
+| 107 | 2026-12-16 | LLD | Facility-owned tables carry a **denormalised `facility_id`**, kept honest by a composite foreign key `(user_id, facility_id) → users(id, facility_id)` | A row-level-security policy has to judge every row; joining to `users` each time is slow and awkward inside a policy. The composite FK means Postgres itself refuses a row whose facility disagrees with its user's — the speed of denormalisation with the guarantee of normalisation | Derive the facility through a join in every policy; trust the application to write the right value |
+| 108 | 2026-12-16 | LLD | The request's identity reaches the database through `SET LOCAL app.user_id / app.role / app.facility_id`, read by `app.*` helper functions in the policies | One pooled connection serves many requests, so the caller cannot be the database user. `SET LOCAL` is scoped to the transaction, so nothing leaks into the next request that borrows the connection | A connection per user (exhausts the pool); pass the facility as a parameter to every query and trust it |
+| 109 | 2026-12-16 | LLD | RLS **fails closed**: with no context set, `current_setting(..., true)` is NULL and every policy denies, so a query returns no rows | Forgetting to set the request context then shows up as an empty screen — a visible bug — instead of a silent cross-tenant data leak, which is the worst failure this product has | Default to permissive when no context is set (convenient, catastrophic) |
+| 110 | 2026-12-16 | LLD | Two database connections: the app uses a **non-superuser** role, migrations and the seed use the **owner** | Postgres exempts a table's owner from its own policies. One connection for both would mean either the app bypasses RLS, or the seed cannot write across facilities. Splitting them makes the policies real in development, not just in production | A single `DATABASE_URL` as owner (every isolation policy would appear to pass locally and protect nothing) |
+| 111 | 2026-12-16 | LLD | Row-level security lives in a **hand-written migration**, not in the Drizzle schema | drizzle-kit does not model policies or grants, so keeping them in SQL means it will neither drop nor recreate them. The trade-off is explicit: `ALTER DEFAULT PRIVILEGES` grants a future table row access automatically, but a new facility-owned table gets **no policy** until someone writes one | Declare policies with `pgPolicy` in TypeScript (drift between what Drizzle thinks exists and what does) |
 
 ---
 
@@ -988,6 +1045,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-16 | A security control is only proven by trying to break it as the role that will face it. Connecting as `continuum_app` and attempting the attacks — read another facility, move a learner across facilities, assign training inside someone else's facility, run DDL — turned "we wrote policies" into "the policies refuse these five things". Reading the SQL would have proved nothing. |
+| 2026-12-16 | My first attempt to test the composite foreign key hit the *primary key* instead: the user/module pair I picked already had a row, so the insert failed for the wrong reason and looked like a pass. A negative test that fails for an unintended reason is a false negative — check the error, not just that there was one. |
+| 2026-12-16 | `pg_stat_user_tables.n_live_tup` is updated asynchronously, so a seed that had just written 130 rows reported zero everywhere and looked broken. For "did my write land?", count the rows; the statistics views are for planning, not for proof. |
+| 2026-12-16 | Denormalisation does not have to mean drift. Copying `facility_id` onto child tables for fast policy checks would normally risk disagreeing with `users`, but a composite foreign key to `users(id, facility_id)` makes the disagreement *impossible* rather than merely unlikely. Look for a constraint that makes the invariant true, instead of code that maintains it. |
+| 2026-12-16 | Postgres lets a table's **owner** ignore its own row-level security. Any local setup that connects as the owner will show every isolation policy working while the deployed app is unprotected — which is why the app and the migrations now use different roles. |
 | 2026-12-16 | A check that passes locally and fails in CI usually means the local machine has a file the repository does not. Here `tsc` needed Next's generated `LayoutProps` types from `.next/types` — git-ignored, present locally from earlier builds, absent on a fresh checkout. Test a build command the way CI sees the world: delete the generated and ignored files first. |
 | 2026-12-16 | Scaffolding is a design task, not a chore. Deciding *where server code may be imported from* and *what happens when a variable is missing* before writing any feature means those answers are enforced by tools rather than remembered by people. |
 | 2026-12-16 | Postgres superusers and table owners **bypass row-level security**. A local setup that connects as the owner would show every tenant-isolation policy passing while the deployed app was unprotected. The local database now creates a non-superuser role for exactly this reason — test a security control as the role that will actually face it. |

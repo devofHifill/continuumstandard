@@ -1,6 +1,6 @@
 # Continuum-Standard — Backend Plan & Tracker (Phase 1)
 
-Status: **🟨 B0 in progress** — plan approved 2026-11-24 (decisions in §2, record in §2a); building started 2026-12-16 on the go-ahead for B0.
+Status: **🟨 B1 in progress** — plan approved 2026-11-24 (decisions in §2, record in §2a); building started 2026-12-16.
 
 Sources:
 - `Continuum_Standard_Phase1_Master_Development_Scope.docx`: §2, §6, §8, §9, §13, §15 and §16
@@ -15,7 +15,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⏸ blocked/waiting
 | Phase | Scope | Proves (scope gate) | Status | Done / Total |
 |---|---|---|---|---|
 | B0 | Decisions, project setup, environments, CI | §15 workflow | 🟨 | 5 / 8 (B0.4, B0.6, B0.8 open) |
-| B1 | Database schema, migrations, seed | §8 data model | ⬜ | 0 / 6 |
+| B1 | Database schema, migrations, seed | §8 data model | 🟨 | 6 / 6 (verified locally; Neon still to come) |
 | B2 | Authentication & sessions | §6.2 | ⬜ | 0 / 8 |
 | B3 | Accounts & facilities API + tenant scoping | Gate 3 | ⬜ | 0 / 7 |
 | B4 | Training content & learning API | Gate 4 | ⬜ | 0 / 8 |
@@ -76,12 +76,12 @@ Any later change to an approved decision gets a new row here and a change-log en
 ### B1 — Database
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| B1.1 | Schema for every entity in `web/src/lib/types.ts` + `sessions`, `auth_tokens`, `leads`, `activity_events` | ⬜ | Handover §4 |
-| B1.2 | Constraints: unique lower-cased email; unique (user, module) assignment/progress; unique (user, checkpoint) response; `facility_id NOT NULL` except Super Admin; foreign keys with `RESTRICT` on answered content | ⬜ | The integrity rules become database rules |
-| B1.3 | Row-level security policies on facility-owned tables (BD5) | ⬜ | Tested in B8.2 |
-| B1.4 | First migration + migration workflow documented (no manual production changes, §15) | ⬜ | |
-| B1.5 | Seed script = the mock seed (same facilities, people, modules) for dev and staging | ⬜ | Staging is never seeded from production |
-| B1.6 | Indexes for the main queries (facility roster, assignments by learner, activity feed) | ⬜ | |
+| B1.1 | Schema for every entity in `web/src/lib/types.ts` + `sessions`, `auth_tokens`, `leads`, `activity_events` | ✅ | 18 tables in `web/src/server/db/schema/` (accounts, content, learning, platform) + 6 Postgres enum types. Options, questions and attempt answers are **tables, not JSON**, so answers carry real foreign keys. **PKs are `text`**: the seed reuses the mock's ids so the 74 tests can become the contract suite unrewritten (BD12) |
+| B1.2 | Constraints: unique lower-cased email; unique (user, module) assignment/progress; unique (user, checkpoint) response; `facility_id NOT NULL` except Super Admin; foreign keys with `RESTRICT` on answered content | ✅ | All of them, plus a check that a Super Admin has no facility and everyone else has one, and that `completed_at` exists exactly when status is COMPLETED. 10 check constraints, 32 foreign keys. Facility-owned tables carry a denormalised `facility_id` kept honest by a **composite FK** `(user_id, facility_id) → users(id, facility_id)`. Verified: deleting answered content and mis-claiming a facility are both refused |
+| B1.3 | Row-level security policies on facility-owned tables (BD5) | ✅ | `drizzle/0001_row_level_security.sql`: `app.*` helper functions reading `SET LOCAL` settings, policies on all 9 facility-owned/platform tables, grants for the non-superuser `continuum_app`. **Fails closed** — no context returns no rows. Verified as `continuum_app`: Harbor admin sees 7 users / 0 leaked, Pinecrest 4 / 0, Super Admin 12; moving a learner between facilities and assigning into another facility are both refused; the role cannot run DDL. Full matrix still due in B8.2 |
+| B1.4 | First migration + migration workflow documented (no manual production changes, §15) | ✅ | `drizzle/0000_tables.sql` (generated) and `0001_row_level_security.sql` (hand-written). Workflow, the two-connection model and the one trap — a new facility-owned table gets grants automatically but **no policy** — in [web/src/server/db/README.md](web/src/server/db/README.md) |
+| B1.5 | Seed script = the mock seed (same facilities, people, modules) for dev and staging | ✅ | `npm run db:seed` **imports `createSeed()` from the mock** rather than restating it, so the two cannot drift. Refuses to run when `APP_ENV=production`. Loaded: 2 facilities, 12 users, 3 modules, 6 checkpoints + 24 options, 3 assessments with 13 questions + 52 options, 6 assignments, 3 progress, 6 responses, 3 attempts, 1 lead, 4 events. Not seeded: passwords (argon2id is B2.1) and the mock's demo inbox |
+| B1.6 | Indexes for the main queries (facility roster, assignments by learner, activity feed) | ✅ | 47 indexes: facility roster by status, assignments by facility and by learner, progress by facility and status, attempts by learner and assessment, the activity feed overall and per facility, sessions by user and by expiry |
 
 ### B2 — Authentication & sessions
 | ID | Task | Status | Notes |
@@ -210,6 +210,7 @@ Any later change to an approved decision gets a new row here and a change-log en
 | Website review → CMS needs | B6.5 | ⬜ |
 | Real videos, captions, checkpoint content, quiz content, pass criteria | B5, B4 | ⬜ |
 | Named client reviewer for staging review | B8.7 | ⬜ |
+| Neon projects, so the schema can be applied somewhere other than a laptop | B1 → B7 | ⬜ Migrations and seed are ready and tested locally |
 
 ---
 
@@ -229,6 +230,8 @@ Any later change to an approved decision gets a new row here and a change-log en
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | **B1 built (6/6), verified against local Postgres.** 18 tables, 6 enum types, 10 check constraints, 32 foreign keys, 47 indexes, and row-level security on every facility-owned table. Three design decisions worth noting: primary keys are `text` so the seed can reuse the mock's ids and keep the contract suite (BD12) free; facility-owned tables carry a denormalised `facility_id` made drift-proof by a composite foreign key to `users(id, facility_id)`; and the application connects as a non-superuser (`DATABASE_URL`) while migrations and the seed use the owner (`MIGRATION_DATABASE_URL`), because Postgres exempts an owner from its own policies. RLS **fails closed**: a query with no request context returns nothing. Verified as the app role — cross-facility reads, writes and facility-switching all refused, content with answers undeletable, no DDL. The seed imports the mock's own `createSeed()`, so the two cannot drift. Still open: nothing in B1 for code, but none of it has run on Neon yet (B0.4 accounts) |
+| 2026-12-16 | **CI fix.** First CI run failed: `tsc` cannot see Next's generated `LayoutProps`/`PageProps` types on a fresh checkout because `.next/types` is git-ignored. `typecheck` now runs `next typegen` first, which also fixes a fresh clone (PR #12) |
 | 2026-12-16 | **B0 started and mostly done (5/8).** Server boundary created (`web/src/server/`, server-only + lint guard, dependency direction documented); typed environment with Zod schemas, `serverEnv()` / `dbEnv()`, `publicEnv`, `.env.example` and `npm run check:env`; local Docker Postgres 17 with a test database and a non-superuser app role, verified running; GitHub Actions CI running the same four checks as local development; environments designed in `docs/ENVIRONMENTS.md` and local setup in `docs/LOCAL_DEV.md`. The site origin and indexing switch became configuration (`SITE_BASE_URL` via `metadataBase`, `SITE_ALLOW_INDEXING`) — verified by building with each setting and reading the generated `robots.txt`, canonical tags and `sitemap.xml`. Dependencies added: `zod`, `server-only`, `tsx`, `@next/env`. `npm audit` cleared (2 transitive dev-dependency advisories, 1 critical) and now reports 0. All 74 tests, typecheck, lint and build green. **Open in B0:** B0.4 needs Neon and Vercel accounts, B0.6 needs GitHub settings, B0.8 needs the client's sign-off |
 | 2026-11-30 | **Preview live** at `https://continuum.fillforge.cloud` (401 without password, Let's Encrypt cert, other VPS sites unaffected). Client-facing walkthrough written: `docs/CLIENT_PREVIEW_GUIDE.md` (roles, DEMO bar, every admin screen, step-by-step tasks, guided tour, what's simulated, feedback template). B0.8 closes once signed-in checks pass and the link is sent |
 | 2026-11-30 | **Client domain received:** `thecontinuumstandard.com`, already serving the client's live site from Hostinger web hosting. The preview stays on `continuum.fillforge.cloud` so the live site is untouched. `SITE_BASE_URL` placeholder still to be updated once apex vs `www` is chosen |
