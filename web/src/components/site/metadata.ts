@@ -4,9 +4,11 @@ import type { SitePageKey } from "./pages";
 /**
  * Per-page titles and descriptions for the public site. Descriptions reuse sentences from
  * the client's own copy; the client should review them with the rest of the site.
+ *
+ * URLs here are **relative**. The root layout sets `metadataBase` from SITE_BASE_URL
+ * (src/server/env.ts), so the origin is configured per environment in one place and this
+ * module stays free of server-only imports (src/server/README.md).
  */
-export const SITE_BASE_URL = "https://www.continuum-standard.com"; // TODO (client): confirm the live domain
-
 const PAGES: Record<SitePageKey, { title: string; description: string; path: string }> = {
   home: {
     title: "The Continuum-Standard | Behavioral Health Staff Training",
@@ -63,8 +65,8 @@ export function siteMetadata(key: SitePageKey): Metadata {
     ...(placeholder ? { robots: { index: false } } : {}),
     title: key === "home" ? { absolute: p.title } : p.title,
     description: p.description,
-    alternates: { canonical: `${SITE_BASE_URL}${p.path}` },
-    openGraph: { type: "website", siteName: "The Continuum-Standard", title: p.title, description: p.description, url: `${SITE_BASE_URL}${p.path}` },
+    alternates: { canonical: p.path },
+    openGraph: { type: "website", siteName: "The Continuum-Standard", title: p.title, description: p.description, url: p.path },
     twitter: { card: "summary_large_image" },
     other: { "theme-color": "#17322A" },
   };

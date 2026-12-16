@@ -1,0 +1,79 @@
+# Continuum-Standard — Roadmap (after Phase 1)
+
+What comes after the Phase 1 Core MVP, plus the open questions that Phase 1 still needs answered.
+
+Sources:
+- `Continuum_Standard_Phase1_Master_Development_Scope.docx`: §2.2 (deferred features), §3 (proposal milestones M1–M10), §4 (roles)
+- [FRONTEND_PLAN.md](FRONTEND_PLAN.md) and [BACKEND_PLAN.md](BACKEND_PLAN.md): the "Excluded (Phase 2+)" lists and the decisions marked "confirm"
+
+> **Scope control (scope §2.2):** nothing on this page is built during Phase 1 unless it is approved through a documented scope change. If an item is approved, record it in the change log of the relevant plan and move it here to "Approved".
+
+Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
+
+---
+
+## 1. Where Phase 1 stands
+
+| Track | Status |
+|---|---|
+| Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B0 in progress, see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+
+Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
+
+---
+
+## 2. Phase 2 (deferred by the scope)
+
+| # | Feature | From proposal | Notes and groundwork already in Phase 1 |
+|---|---|---|---|
+| P2.1 | Stripe billing, subscriptions, recurring invoicing, customer billing portal | M7 | The whole of M7 is deferred |
+| P2.2 | Seats: automated top-ups, threshold enforcement, license upgrades | M5 / M7 | Depends on P2.1 |
+| P2.3 | Verifiable digital certificates | M8 | Needs completion records, which Phase 1 already stores |
+| P2.4 | Compliance audit exports (PDF / CSV packages) | M8 | Builds on Phase 1 basic reporting |
+| P2.5 | Due dates, automated reminders, manager overdue alerts | M5 / M8 | Scope §6 says not to build reminder automation in Phase 1 |
+| P2.6 | Organization → region → facility hierarchy | M5 | Phase 1 data model is kept extensible for this (scope §4) |
+| P2.7 | Org Admin role | M1 | Only if discovery confirms the need; goes with P2.6 |
+| P2.8 | Custom facility branding badges | — | |
+| P2.9 | Bulk CSV learner import | M5 | Listed as deferred in scope §3 (M5) |
+
+---
+
+## 3. Future enterprise / AI (M10)
+
+| # | Feature | Notes |
+|---|---|---|
+| F.1 | AI conversational patient roleplay and voice simulation | Scope: "future roadmap only" |
+| F.2 | Advanced telemetry, empathy scoring, clinical performance analytics | Also covers remediation beyond basic results (M6) |
+| F.3 | SSO / SAML / Okta | |
+| F.4 | EHR / HRIS integrations, accreditation feeds | |
+| F.5 | Multi-region portal | |
+
+Also listed as excluded in our plans: **self-service signup** (Phase 1 accounts are invite-only, created by the Super Admin).
+
+---
+
+## 4. Open questions for the client (needed for Phase 1)
+
+| # | Question | Where it's tracked | Status |
+|---|---|---|---|
+| Q1 | Pass mark and retry rules per module (current default: 80%, unlimited retries) | FRONTEND_PLAN D6, scope §6 | 💬 Confirm before launch |
+| Q2 | Demo leads: keep the in-app Leads list, send to the client's inbox/CRM, or both? | FRONTEND_PLAN D9, BACKEND_PLAN B6.4 | 💬 |
+| Q3 | Website CMS: small in-app content editor, headless CMS, or none? | BACKEND_PLAN BD10, B6.5 | 💬 After site review |
+| Q4 | Public site page split (`/`, `/training`, `/platform`, `/who-we-serve`, `/about`, `/contact`) | FRONTEND_PLAN change log 2026-11-24 | 💬 Client review |
+| Q5 | Site content: the illustrative dashboard shows non-Phase-1 features (report downloads, settings, team groups), `[PRICE]` placeholders, scenario responses/rationales, Pexels hot-linked images, live domain and share image | FRONTEND_PLAN change log 2026-11-24 | 💬 |
+| Q6 | Video behaviour on replay, seeking, repeat checkpoint visits and network loss | Scope §6 ("define during discovery/QA") | 💬 |
+
+---
+
+## 5. Approved for build
+
+_None yet._ When the client approves a deferred item, add it here with the date and the scope-change reference.
+
+---
+
+## 6. Change log
+
+| Date | Change |
+|---|---|
+| 2026-12-03 | Roadmap created from scope §2.2/§3/§4 and the Phase 1 plans |

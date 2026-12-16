@@ -631,7 +631,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**📐 Planned** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a); not built yet.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15. Everything below the foundation (schema, auth, API) is still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -658,6 +658,74 @@ If one has a bug, the other still protects the data.
 **4. Contract tests.** The same test suite runs against the mock *and* the real API. If both pass, they behave the same, so the frontend can switch from one to the other safely. This is the payoff of building the `DataService` interface first.
 
 **5. Environments.** *Dev* (your machine) → *staging* (a copy of production with test data, where the client reviews) → *production* (real users). Each has its own database and keys, so a test can never touch real data.
+
+### 5.15 The backend foundation (B0)
+
+**🛠 Built (B0)** — the walls and the scaffolding, before any backend feature exists. Nothing here
+is a feature; all of it is the thing features get built *inside*.
+
+**1. A wall between server and browser.** Backend code will hold database credentials and
+business rules. If one line of it is ever imported by a React component, it is bundled and
+shipped to every visitor's browser. So `web/src/server/` is guarded twice:
+
+| Guard | When it catches you | Can you get around it? |
+|---|---|---|
+| `import "server-only"` at the top of each module | at build time | No — the build fails |
+| An ESLint rule banning `@/server/*` in `src/components/**` and `src/lib/**` | as you type | Yes, by deleting the rule |
+
+Two guards, because the fast one is weak and the strong one is slow. The lint rule tells you
+immediately; the build is what actually guarantees it. *Interview phrase: "fail fast in the
+editor, fail safe in the build."*
+
+Inside that folder, dependencies only point one way — `http → services → repositories → db`.
+A repository never calls a service. This is what makes the service layer testable without a
+web server, and movable to its own API later.
+
+**2. Configuration is validated, not hoped for.** Environment variables arrive as untyped
+strings that may simply be absent. Reading `process.env.X` all over the code means a typo
+fails at 3 a.m. in production. Instead there is one schema (Zod) and two accessors:
+
+```ts
+serverEnv()  // APP_ENV, SITE_BASE_URL, SITE_ALLOW_INDEXING — never needs a database
+dbEnv()      // DATABASE_URL — throws immediately, naming the variable, if it is absent
+```
+
+Two design points worth knowing:
+
+- **Split by concern.** If one schema demanded everything, `next build` would fail while
+  rendering a purely public marketing page just because no database URL was set. Splitting
+  means "the part you need must be valid" rather than "everything must be valid".
+- **Lazy and cached.** Parsing happens on first use, not at import. A module that imports the
+  env but never calls it costs nothing, and the environment can't break an unrelated build.
+
+**3. `APP_ENV`, because `NODE_ENV` cannot answer the question.** `NODE_ENV` has only three
+values, and preview, staging and production are *all* `production`. Code that must behave
+differently per deployment needs its own variable. A common beginner bug is
+`if (NODE_ENV === "production") enableIndexing()` — which quietly lets search engines index
+the staging site.
+
+**4. The local database matches the real one on purpose.** Local development runs Postgres
+**17** in Docker because that is the major version Neon runs. Version drift between a
+developer's machine and production is a classic source of "works on my machine".
+
+The subtle part is **who connects**. Postgres lets a superuser — and a table's owner — bypass
+row-level security policies entirely. Develop as the owner and every isolation policy appears
+to work locally while protecting nothing in production. So the local container creates a
+second, non-superuser role (`continuum_app`), and from B1.3 migrations run as the owner while
+the application connects as that role. The policies are exercised the same way everywhere.
+
+**5. CI runs exactly what you run.** Four checks — typecheck, lint, test, build — in that
+order, on every pull request, plus a fifth that validates the environment schema. The order is
+cheapest-and-most-specific first: a type error should not wait for a three-minute build. CI
+uses `npm ci`, not `npm install`, because `ci` installs precisely what the lockfile pins and
+fails if the lockfile and `package.json` disagree.
+
+**6. Launch switches became configuration, not code.** The site's own address used to be a
+constant in the source. It now comes from `SITE_BASE_URL`, and the root layout passes it to
+Next.js as `metadataBase`, so every page's canonical URL, `og:url` and sitemap entry derive
+from one value. Turning on search indexing at launch (B9.5) is likewise one variable. A
+deployment step that needs a code change is a deployment step that can be forgotten, reviewed
+badly, or done differently in two places.
 
 ### 5.7 Edge cases
 
@@ -906,6 +974,13 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 95 | 2026-11-24 | LLD | Rate limits + Turnstile on public and login endpoints; Sentry, uptime checks and a tested backup restore | Public endpoints are the attack surface; a backup you've never restored isn't a backup | Rely on hosting defaults |
 | 96 | 2026-11-24 | HLD | Website CMS left open until the client reviews the site | Don't build a CMS before knowing what the client edits | Pick a headless CMS now |
 | 97 | 2026-11-30 | HLD | Client preview of the mock build runs as **one Docker container on the existing Hostinger VPS**, routed by the Traefik reverse proxy already there (labels for the domain, HTTPS and a password prompt). Production hosting stays BD6 | No new hosting account; the mock app needs no database, so a single container is enough; Traefik labels mean no shared config is edited and removal is one command | Vercel preview with password protection; Nginx + PM2 directly on the host |
+| 98 | 2026-12-16 | LLD | Server-only code sealed off by **two** guards: `import "server-only"` in every module of `web/src/server/`, plus an ESLint rule banning `@/server/*` imports from `src/components/**` and `src/lib/**` | The build-time guard is the real guarantee but reports late; the lint rule reports as you type. One is safe, the other is fast | Rely on convention and code review; lint rule only |
+| 99 | 2026-12-16 | LLD | Environment variables validated by Zod schemas, **split by concern** (app settings vs database) and parsed **lazily** | One all-or-nothing schema would fail a build of purely public pages for want of a database URL; lazy parsing keeps an unused import free | One schema validated eagerly at import; read `process.env` directly at each use |
+| 100 | 2026-12-16 | LLD | Added our own `APP_ENV` (`local` / `preview` / `staging` / `production`) alongside `NODE_ENV` | `NODE_ENV` is `production` for preview, staging *and* production, so it cannot say which deployment this is — the classic cause of a staging site getting indexed | Infer the environment from the hostname; use `VERCEL_ENV` (ties us to one host) |
+| 101 | 2026-12-16 | LLD | Local Postgres pinned to **17**, the same major version Neon runs, in Docker with a named volume | Version drift between a developer's machine and production is a standing source of "works on my machine" | Whatever `postgres:latest` gives; install Postgres natively on Windows |
+| 102 | 2026-12-16 | LLD | The local database creates a **second, non-superuser role** (`continuum_app`) for the app to connect as; migrations run as the owner | Postgres lets superusers and a table's owner bypass row-level security. Developing as the owner would make every isolation policy *appear* to work locally while protecting nothing | One role everywhere (simpler, and silently wrong) |
+| 103 | 2026-12-16 | HLD | Two **separate Neon projects** for staging and production, not two branches of one project | Branches share an access and billing boundary; a mistaken branch reset would be one click from production data | One project, two branches (cheaper, less isolated) |
+| 104 | 2026-12-16 | LLD | The site's own origin comes from `SITE_BASE_URL` and is given to Next.js once as `metadataBase`; page metadata holds only relative paths | Canonical URLs, `og:url` and sitemap entries then derive from one value, and launch (B9.5) becomes a configuration change rather than a code change | Keep the origin as a constant in the source and edit it at launch |
 
 ---
 
@@ -913,6 +988,12 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-16 | Scaffolding is a design task, not a chore. Deciding *where server code may be imported from* and *what happens when a variable is missing* before writing any feature means those answers are enforced by tools rather than remembered by people. |
+| 2026-12-16 | Postgres superusers and table owners **bypass row-level security**. A local setup that connects as the owner would show every tenant-isolation policy passing while the deployed app was unprotected. The local database now creates a non-superuser role for exactly this reason — test a security control as the role that will actually face it. |
+| 2026-12-16 | `NODE_ENV` has three values and cannot distinguish preview, staging and production — all three are `production`. Anything that must differ per deployment needs its own variable. |
+| 2026-12-16 | On Windows, `new URL("..", import.meta.url).pathname` yields `/D:/Projects/...`, which Node's filesystem calls reject. The env check silently loaded *no* `.env` file and reported defaults as if they were real. Use `fileURLToPath()`. A tool that silently reports success is worse than one that fails. |
+| 2026-12-16 | Two `.gitignore` files were in play, and the one nearer the file won: the root said `!.env.example` but `web/.gitignore` ignored `.env*`, so the template nobody could see was also the template nobody would receive. After writing a file that must be committed, verify with `git check-ignore -v`. |
+| 2026-12-16 | Prove configuration works by changing it and inspecting the output. Building twice — once with indexing off, once on — showed the real `robots.txt` and absolute canonical URLs in each case. Reading the code would not have proved it. |
 | 2026-11-30 | Look at a server before planning a deploy on it. A few read-only commands (`docker ps`, `ss -tlnp`, the proxy's labels and arguments) showed Traefik already owned ports 80/443. That changed the plan from "install Nginx" to "add one labelled container", and it also turned up an unrelated risk: a Redis port open to the internet. |
 | 2026-11-30 | Write user guides from the running app, not from memory. Touring every screen before writing the client guide caught three wrong button names (e.g. a disabled module is switched back on with **Publish**, not "Re-enable"). Users follow the exact words on screen, so the guide has to match them. |
 | 2026-11-30 | A **reverse proxy** is the front door: one program listens on 80/443 and forwards each request to the right app by its domain name. With Docker labels, every app describes its own door rules (domain, HTTPS, password), so adding or removing a site never touches the others. |

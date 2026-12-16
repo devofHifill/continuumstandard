@@ -1,6 +1,6 @@
 # Continuum-Standard — Backend Plan & Tracker (Phase 1)
 
-Status: **✅ Plan approved 2026-11-24** (decisions in §2, record in §2a). No backend code until you give the go-ahead for B0.
+Status: **🟨 B0 in progress** — plan approved 2026-11-24 (decisions in §2, record in §2a); building started 2026-12-16 on the go-ahead for B0.
 
 Sources:
 - `Continuum_Standard_Phase1_Master_Development_Scope.docx`: §2, §6, §8, §9, §13, §15 and §16
@@ -14,7 +14,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⏸ blocked/waiting
 
 | Phase | Scope | Proves (scope gate) | Status | Done / Total |
 |---|---|---|---|---|
-| B0 | Decisions, project setup, environments, CI | §15 workflow | 🟨 | 1 / 8 (B0.8 in progress) |
+| B0 | Decisions, project setup, environments, CI | §15 workflow | 🟨 | 5 / 8 (B0.4, B0.6, B0.8 open) |
 | B1 | Database schema, migrations, seed | §8 data model | ⬜ | 0 / 6 |
 | B2 | Authentication & sessions | §6.2 | ⬜ | 0 / 8 |
 | B3 | Accounts & facilities API + tenant scoping | Gate 3 | ⬜ | 0 / 7 |
@@ -65,12 +65,12 @@ Any later change to an approved decision gets a new row here and a change-log en
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | B0.1 | Agree decisions BD1–BD14 | ✅ | Approved 2026-11-24 except BD10 (waits for client) — §2a |
-| B0.2 | Server code layout: `web/src/server/` (db, repositories, services, http) — never imported by client components | ⬜ | Enforce with `server-only` imports + lint rule |
-| B0.3 | Environment config: typed env loading, `.env.example`, secrets only in the hosting provider | ⬜ | No secrets in git |
-| B0.4 | Three environments: local dev (local Postgres), **staging**, **production** — separate databases and keys | ⬜ | Scope §15 |
-| B0.5 | GitHub Actions CI: typecheck, lint, unit + contract tests, build on every PR | ⬜ | None exists today |
-| B0.6 | Protect `main`: PRs only, CI must pass | ⬜ | Scope §15 |
-| B0.7 | Local database setup that works on Windows (Docker Postgres, or a Neon dev branch) | ⬜ | |
+| B0.2 | Server code layout: `web/src/server/` (db, repositories, services, http) — never imported by client components | ✅ | `src/server/{db,repositories,services,http}` + [README](web/src/server/README.md). Two guards: `import "server-only"` in every module, and an ESLint rule banning `@/server/*` from `src/components/**` and `src/lib/**` (checked: both alias and relative imports are caught) |
+| B0.3 | Environment config: typed env loading, `.env.example`, secrets only in the hosting provider | ✅ | Zod schemas in `src/server/env.schema.ts`, cached accessors `serverEnv()` / `dbEnv()` in `env.ts`; browser values in `src/lib/publicEnv.ts`. `npm run check:env` validates a machine's set and redacts the password. `web/.env.example` tracked, every other `.env*` ignored. No `process.env` read directly in app code |
+| B0.4 | Three environments: local dev (local Postgres), **staging**, **production** — separate databases and keys | 🟨 | Designed and documented: [docs/ENVIRONMENTS.md](docs/ENVIRONMENTS.md) — four environments including the client preview, the variable matrix, and two **separate Neon projects** (not branches of one). `APP_ENV` added because `NODE_ENV` can't tell preview/staging/production apart. **Still to do:** create the Neon and Vercel projects — needs accounts (§5) |
+| B0.5 | GitHub Actions CI: typecheck, lint, unit + contract tests, build on every PR | ✅ | [.github/workflows/ci.yml](.github/workflows/ci.yml): `check:env`, typecheck, lint, 74 tests, build on every PR and push to `main`; Node 22, `npm ci`, npm cache, concurrency cancel. The same four commands a developer runs (docs/LOCAL_DEV.md §4). **Not yet seen green on GitHub** — no PR pushed yet |
+| B0.6 | Protect `main`: PRs only, CI must pass | ⬜ | Needs a GitHub settings change on `devofHifill/continuum-standard`; `gh` is not authenticated on this machine, so it is yours to do (Settings → Rules → require a PR and the `checks` status check). Do it after CI's first green run, or it will block every merge |
+| B0.7 | Local database setup that works on Windows (Docker Postgres, or a Neon dev branch) | ✅ | **Docker Postgres chosen.** `web/docker-compose.dev.yml` → `postgres:17-alpine` (the version Neon runs), named volume, healthcheck, `npm run db:up/db:down/db:reset`. Init SQL creates `continuum_test` and a **non-superuser** `continuum_app` role so row-level security isn't silently bypassed in development (BD5). Verified running: PG 17.12 healthy, both databases present, reachable on the mapped host port. Guide: [docs/LOCAL_DEV.md](docs/LOCAL_DEV.md) |
 | B0.8 | **Do first:** deploy today's mock-data build to a password-protected preview URL so the client can review it | 🟨 | Target `https://continuum.fillforge.cloud` on the Hostinger VPS, behind the existing Traefik with basic auth + `noindex`. Manual step-by-step guide: `docs/PREVIEW_DEPLOY.md`. Synthetic data only. Not the staging environment (B0.4) |
 
 ### B1 — Database
@@ -202,6 +202,9 @@ Any later change to an approved decision gets a new row here and a change-log en
 | Item | Needed for | Status |
 |---|---|---|
 | Approve decisions BD1–BD14 (internal) | B0 | ✅ 2026-11-24 (BD10 open) |
+| Neon account + two projects (staging, production) | B0.4, B1 | ⬜ Code and config ready; needs the account |
+| Vercel account + two projects | B0.4, B9.1 | ⬜ |
+| GitHub branch protection on `main` | B0.6 | ⬜ Repository settings — needs an admin |
 | Domain + DNS access; hosting account ownership | B6.1, B9.1 | 🟨 Domain received 2026-11-30: `thecontinuumstandard.com` (live public site on Hostinger web hosting, Hostinger DNS, no MX yet). Still open: DNS access, apex vs `www`, hosting ownership |
 | Where demo requests should go besides the admin page | B6.4 | ⬜ |
 | Website review → CMS needs | B6.5 | ⬜ |
@@ -226,6 +229,7 @@ Any later change to an approved decision gets a new row here and a change-log en
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | **B0 started and mostly done (5/8).** Server boundary created (`web/src/server/`, server-only + lint guard, dependency direction documented); typed environment with Zod schemas, `serverEnv()` / `dbEnv()`, `publicEnv`, `.env.example` and `npm run check:env`; local Docker Postgres 17 with a test database and a non-superuser app role, verified running; GitHub Actions CI running the same four checks as local development; environments designed in `docs/ENVIRONMENTS.md` and local setup in `docs/LOCAL_DEV.md`. The site origin and indexing switch became configuration (`SITE_BASE_URL` via `metadataBase`, `SITE_ALLOW_INDEXING`) — verified by building with each setting and reading the generated `robots.txt`, canonical tags and `sitemap.xml`. Dependencies added: `zod`, `server-only`, `tsx`, `@next/env`. `npm audit` cleared (2 transitive dev-dependency advisories, 1 critical) and now reports 0. All 74 tests, typecheck, lint and build green. **Open in B0:** B0.4 needs Neon and Vercel accounts, B0.6 needs GitHub settings, B0.8 needs the client's sign-off |
 | 2026-11-30 | **Preview live** at `https://continuum.fillforge.cloud` (401 without password, Let's Encrypt cert, other VPS sites unaffected). Client-facing walkthrough written: `docs/CLIENT_PREVIEW_GUIDE.md` (roles, DEMO bar, every admin screen, step-by-step tasks, guided tour, what's simulated, feedback template). B0.8 closes once signed-in checks pass and the link is sent |
 | 2026-11-30 | **Client domain received:** `thecontinuumstandard.com`, already serving the client's live site from Hostinger web hosting. The preview stays on `continuum.fillforge.cloud` so the live site is untouched. `SITE_BASE_URL` placeholder still to be updated once apex vs `www` is chosen |
 | 2026-11-30 | **B0.8 started.** Client preview to run on the Hostinger VPS at `continuum.fillforge.cloud`: one Docker container joined to the existing Traefik (`n8n_default` network, `mytlschallenge` certs) with basic-auth and `noindex` middlewares. Deploy guide written (`docs/PREVIEW_DEPLOY.md`); user deploys by hand. Production hosting (BD6) unchanged |

@@ -1,0 +1,69 @@
+# Continuum-Standard CI (BACKEND_PLAN B0.5).
+#
+# Every pull request and every push to main runs the same four checks a developer runs
+# locally (docs/LOCAL_DEV.md §4). Once `main` is protected (B0.6), these must pass before
+# anything merges.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A new push to the same branch cancels the previous run — the old result is stale anyway.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  checks:
+    name: typecheck · lint · test · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # Placeholders so `next build` can validate the environment without reaching a real
+      # database. CI never connects to Postgres yet; from B8.1 the contract suite will run
+      # against a service container with its own URL.
+      APP_ENV: preview
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      SITE_BASE_URL: https://ci.invalid
+      SITE_ALLOW_INDEXING: "false"
+      NEXT_PUBLIC_DEMO_TOOLS: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # `npm ci` installs exactly what package-lock.json pins and fails if the lockfile and
+      # package.json disagree — which is the check we want on a pull request.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the environment schema
+        run: npm run check:env
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit and contract tests
+        run: npm test
+
+      - name: Build
+        run: npm run build

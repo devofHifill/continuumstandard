@@ -1,3 +1,4 @@
+import { publicEnv } from "@/lib/publicEnv";
 import type { Role, Session } from "@/lib/types";
 import { ServiceError } from "../service";
 import { findByEmail, startSession } from "./mockService";
@@ -8,7 +9,7 @@ import { getDb } from "./store";
  * Demo-only helpers (mock mode). Nothing here exists in the real API.
  * Turn every demo tool off with NEXT_PUBLIC_DEMO_TOOLS=false.
  */
-export const DEMO_TOOLS_ENABLED = process.env.NEXT_PUBLIC_DEMO_TOOLS !== "false";
+export const DEMO_TOOLS_ENABLED = publicEnv.demoTools;
 
 export interface DemoAccount {
   email: string;

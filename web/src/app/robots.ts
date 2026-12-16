@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { SITE_BASE_URL } from "@/components/site/metadata";
+import { serverEnv } from "@/server/env";
 
 /**
  * robots.txt. Until launch the whole site is closed to search engines (it runs on mock data
@@ -7,7 +7,9 @@ import { SITE_BASE_URL } from "@/components/site/metadata";
  * the public pages; the signed-in app and auth pages always stay out of search results.
  */
 export default function robots(): MetadataRoute.Robots {
-  if (process.env.SITE_ALLOW_INDEXING !== "true") {
+  const { SITE_ALLOW_INDEXING, SITE_BASE_URL } = serverEnv();
+
+  if (!SITE_ALLOW_INDEXING) {
     return { rules: { userAgent: "*", disallow: "/" } };
   }
   return {
