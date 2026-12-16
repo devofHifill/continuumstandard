@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Hanken_Grotesk, Newsreader } from "next/font/google";
 import { DemoToolbar } from "@/components/DemoToolbar";
+import { serverEnv } from "@/server/env";
 import "./globals.css";
 
 /**
@@ -22,6 +23,9 @@ const newsreader = Newsreader({
 });
 
 export const metadata: Metadata = {
+  // Every relative URL in page metadata (canonical, og:url, og:image) resolves against this.
+  // Set per environment by SITE_BASE_URL — see src/server/env.ts and docs/ENVIRONMENTS.md.
+  metadataBase: new URL(serverEnv().SITE_BASE_URL),
   title: { default: "The Continuum-Standard", template: "%s · The Continuum-Standard" },
   description: "Scenario-based training for behavioral-health teams.",
 };

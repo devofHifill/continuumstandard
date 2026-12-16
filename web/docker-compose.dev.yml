@@ -1,0 +1,37 @@
+# Local development database (B0.7). Never used for staging or production — those run on
+# Neon (BD6, docs/ENVIRONMENTS.md).
+#
+#   npm run db:up      start it in the background
+#   npm run db:down    stop it, keeping the data
+#   npm run db:reset   delete the data and start clean
+#
+# Postgres 17 matches the version Neon runs, so local behaviour matches the deployed one.
+# The credentials below are deliberately public: this container listens on localhost only
+# and holds nothing but synthetic seed data. Real credentials never live in the repo.
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: continuum-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: continuum
+      POSTGRES_PASSWORD: continuum
+      POSTGRES_DB: continuum_dev
+      # Row-level security (BD5) is tested as a non-superuser; see docs/LOCAL_DEV.md.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    ports:
+      # Host 5432. If something already uses it, change the left-hand side here and in
+      # DATABASE_URL — not the right-hand side.
+      - "5432:5432"
+    volumes:
+      - continuum-pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U continuum -d continuum_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  continuum-pgdata:
