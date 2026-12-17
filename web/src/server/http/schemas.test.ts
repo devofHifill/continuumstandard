@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ServiceError } from "@/lib/data/service";
+import { assessmentProblems, moduleDetailProblems } from "@/lib/content";
 import {
+  assessmentSchema,
   facilityInputSchema,
   learnerInputSchema,
+  moduleDetailsSchema,
   parseOrThrow,
   profileSchema,
 } from "./schemas";
@@ -71,5 +74,60 @@ describe("the schemas themselves", () => {
     expect(learnerInputSchema.parse({ name: "A", email: "Noor@Harbor.TEST" }).email).toBe(
       "noor@harbor.test",
     );
+  });
+});
+
+/**
+ * Who owns a rule's wording (B4.1).
+ *
+ * The content rules in `src/lib/content.ts` are shared with the editor, so an author sees the
+ * same sentence while typing as the server sends back. That only holds if the schema does not
+ * answer first. It did: `passPercent` carried `min(1)`, and a pass mark of 0 came back as
+ * "Too small: expected number to be >=1" — correct, and not a sentence anyone writes.
+ *
+ * These tests pin the division of labour. The schema takes the shape; the content rules take
+ * the limits and the words.
+ */
+describe("the schemas leave the content rules their own voice", () => {
+  it("accepts an out-of-range pass mark so `assessmentProblems` can explain it", () => {
+    const parsed = assessmentSchema.parse({ passPercent: 0, questions: [] });
+    expect(parsed.passPercent).toBe(0);
+    expect(assessmentProblems({ ...parsed, questions: [] })).toContain(
+      "Pass mark must be a whole number from 1 to 100.",
+    );
+  });
+
+  it("accepts a fractional attempt limit, which the content rules then reject by name", () => {
+    const parsed = assessmentSchema.parse({ passPercent: 80, maxAttempts: 2.5, questions: [] });
+    expect(assessmentProblems({ ...parsed, questions: [] })).toContain(
+      "Attempts must be at least 1 (or unlimited).",
+    );
+  });
+
+  it("keeps null as unlimited retries rather than dropping the key (D6)", () => {
+    expect(assessmentSchema.parse({ passPercent: 80, maxAttempts: null, questions: [] }).maxAttempts).toBeNull();
+    // An absent key means the same thing, and must not become `undefined` in the column.
+    expect(assessmentSchema.parse({ passPercent: 80, questions: [] }).maxAttempts).toBeNull();
+  });
+
+  it("accepts 900 minutes so the author is told the real limit", () => {
+    const parsed = moduleDetailsSchema.parse({
+      title: "T",
+      description: "d",
+      category: "c",
+      estimatedMinutes: 900,
+    });
+    expect(parsed.estimatedMinutes).toBe(900);
+    expect(moduleDetailProblems(parsed)).toContain("Estimated time must be between 1 and 600 minutes.");
+  });
+
+  it("still refuses a payload no editor could produce", () => {
+    expect(moduleDetailsSchema.safeParse({
+      title: "x".repeat(4001),
+      description: "d",
+      category: "c",
+      estimatedMinutes: 5,
+    }).success).toBe(false);
+    expect(assessmentSchema.safeParse({ passPercent: Number.POSITIVE_INFINITY, questions: [] }).success).toBe(false);
   });
 });

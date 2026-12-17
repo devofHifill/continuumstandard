@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and two modules of the **Backend API** box — authentication (B2, §5.17) and accounts & facilities (B3, §5.18). Still **📐 Planned**: content, assignments and the learner's own views (B4), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) and the content editor with assignments (B4.1–B4.3, §5.19). Still **📐 Planned**: playback, progress and scoring (B4.4–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, and accounts & facilities (B3): see §5.18. Content, assignments and the learner's own endpoints (B4) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, and the content editor with assignments (B4.1–B4.3): see §5.19. Playback, progress, scoring and the learner's own endpoints (B4.4–B4.8) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -974,6 +974,69 @@ uniqueness rule wider than the caller's visibility can only be enforced by the c
 
 ---
 
+
+### 5.19 Authoring content, and giving it out (B4.1–B4.3) 🛠 Built
+
+Seven endpoints. Two ideas in them are worth more than the CRUD.
+
+**1. One rule, one place, one wording.** The authoring rules — decision points at least two
+seconds apart, between two and six options, exactly one correct answer, a pass mark from 1 to
+100 — live in `src/lib/content.ts`, which the *editor* imports for instant feedback and the
+*server* imports to enforce. Not two implementations that agree today.
+
+This nearly came apart in a way worth remembering. The request schema was written first, and
+it carried `passPercent: min(1).max(100)`. That reads like input validation. It is actually
+**the rule, written a second time**, and because validation runs first it won:
+
+```
+author types 0  →  editor says  "Pass mark must be a whole number from 1 to 100."
+author sends 0  →  server says  "Too small: expected number to be >=1"
+```
+
+Both true; only one is a sentence. The fix was to make the schema's numeric bounds deliberately
+loose — generous enough to stop a megabyte of text, too loose to ever answer first — so the
+content rules keep their voice. **Validation is for shape; rules belong with the rule.** Ask of
+any limit in a schema: if the product changed its mind about this number, how many files
+would I edit? More than one is a bug waiting.
+
+**2. Deleting content a learner has answered.** The editor can remove a question. A learner's
+attempt points at that question. Something has to refuse, and there are two honest layers:
+
+| Layer | What it does | What it is for |
+|---|---|---|
+| The service | Looks up what has been answered, refuses, and **names the item** | The author needs a sentence |
+| `ON DELETE RESTRICT` | Refuses the DELETE | The guarantee — including against the race |
+
+The pre-check cannot close the gap on its own: a learner can answer between the check and the
+delete. The constraint cannot explain itself: it arrives as error 23503. So both, each doing
+what it is good at. The shape recurs — B3's duplicate email was the same arrangement — so the
+error-reading helper now lives in `db/errors.ts` and is tested for *both* codes, because
+"that already exists" and "that is still in use" lead to different sentences and must never be
+confused for one another.
+
+**What the database learned.** B1 left the seven content tables with no row-level security,
+and the reasoning was sound as far as it went: content belongs to no facility, so there is no
+tenancy question to answer. B4 added policies anyway, for a different reason. Content is the
+only data every facility *shares*. One forgotten role check, in one route handler, and a
+single tenant could rewrite the training material every other facility sees. Tenancy was never
+the risk here; blast radius was, and that is the same thing BD5 was really about. Reads stay
+open — learners play modules, admins read titles — and writes require a Super Admin.
+
+**A testing lesson, cheaply bought.** The first check of those new policies set the caller's
+identity with `SET LOCAL` *outside a transaction*, where it does nothing. Postgres warned; the
+script printed "UPDATE 0" for the Facility Admin, which is exactly what a correct policy looks
+like. It was a pass for the wrong reason — nobody had an identity at all, so everything was
+refused. **A test that cannot fail is not evidence.** The second run asserted the identity
+first (`app.current_role_name()` came back `FACILITY_ADMIN`), and only then the refusal.
+
+**And one on reading your own test output.** The first full run was 57/62, and four of the five
+failures were wrong expectations in the script rather than faults in the code: a module that is
+a DRAFT can be perfectly complete — unpublished is not unfinished — and both of the sample
+module's decision points had been answered, not one. Checking the code against SQL written by
+hand settled it in a minute. **When a test fails, the test is a suspect too.**
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1240,6 +1303,12 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 129 | 2026-12-17 | LLD | A **uniqueness rule wider than the caller's visibility** is enforced by the constraint, not by a lookup | A Facility Admin cannot see an account in another facility, so "is this email free?" is answered — truthfully from where they stand — yes. Only the platform-wide unique index sees everything. So the insert is attempted and its violation translated; the friendly pre-check stays as an optimisation, not as the guarantee | Query first and trust it (wrong across tenants); widen the read policy so the check can see every account (leaks who exists elsewhere) |
 | 130 | 2026-12-17 | LLD | Activity messages are **composed at write time and stored as text** | The feed must stay readable after the people and facilities it mentions are renamed or gone — which is also why both foreign keys are ON DELETE SET NULL. Rendering from ids later would quietly rewrite history | Store ids and render on read (yesterday's events change when someone is renamed) |
 | 131 | 2026-12-17 | LLD | Reactivating an account with **no password returns it to INVITED**, not ACTIVE | An ACTIVE account with no password hash can never sign in. It would look like a fault to the administrator and to the person, rather than an invitation nobody has accepted | Always ACTIVE (a broken-looking account); refuse reactivation until they accept (an admin cannot undo their own mistake) |
+| 132 | 2026-12-17 | LLD | The **content tables get row-level security after all** — reads open, writes Super Admin only | B1.3 left them open because content belongs to no facility, which answered the tenancy question. It did not answer the blast-radius one: content is the only data every facility shares, so one forgotten role check in one handler would let a single tenant rewrite every facility's training material. Reads must stay open — learners play modules, admins read titles — and *which* module a learner may see is an assignment question, which has no row-level answer when the honest one is "it is everybody's" | Leave content to the application layer (one lock where everything else has two); restrict reads by assignment in a policy (breaks every admin screen, and says nothing true about platform-wide data) |
+| 133 | 2026-12-17 | LLD | **Request schemas check shape; `lib/content.ts` owns the limits and their wording** | A bound in a schema is the rule written twice, and validation runs first, so the schema's wording wins. `passPercent: min(1).max(100)` answered a pass mark of 0 with "Too small: expected number to be >=1" while the editor had been saying "Pass mark must be a whole number from 1 to 100." The schema's numbers are now loose enough never to answer first | Duplicate the bounds and keep the messages in step by hand (they drift silently); drop the schema bounds entirely (a megabyte of text reaches the database) |
+| 134 | 2026-12-17 | LLD | Answered content is protected **twice**: the service names the item, `ON DELETE RESTRICT` guarantees it | Neither layer can do the job alone. The pre-check cannot close the race between checking and deleting; the constraint cannot explain itself, arriving as error 23503. Same arrangement as B3's duplicate email, so the error-reading helper is now shared and tested for both codes | Pre-check only (a race leaves a 500 and an orphaned answer); constraint only (the author is told nothing useful) |
+| 135 | 2026-12-17 | LLD | `assignTraining` is **idempotent through the unique constraint**, not through its own lookup | Two admins assigning the same module at the same moment both pass a pre-check; only `onConflictDoNothing` decides. The count returned is therefore what was actually created, and a pair lost to the race reads as "skipped" — which, from the admin's point of view, is exactly what happened | Pre-check and insert (double-assigns under concurrency); let the constraint raise and translate (an error for something that is not a problem) |
+| 136 | 2026-12-17 | LLD | An assignment carries the **learner's** facility, never the caller's | A Super Admin may assign across facilities, so the caller's facility is sometimes none and sometimes the wrong one. The composite foreign key `(user_id, facility_id) → users(id, facility_id)` would refuse any other answer anyway, which is the point of having it | Use the caller's facility (wrong for a Super Admin); derive it in a trigger (hides a simple fact in a hard-to-find place) |
+| 137 | 2026-12-17 | HLD | One `POST /admin/modules/:id/status` for all three states, not `/publish` and `/disable` | The rules are about the *transition*, and they are not symmetrical — publishing demands a complete module, returning to draft is refused once anyone has been assigned it, disabling is always allowed. Three endpoints would scatter one decision table across three files | A verb endpoint each (duplicated guards); PATCH on the module itself (status would travel with unrelated edits) |
 
 ---
 
@@ -1247,6 +1316,9 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A test that cannot fail is not evidence.** Checking the new content policies, the first script set the caller's identity with `SET LOCAL` outside a transaction, where it silently does nothing. Postgres warned, the Facility Admin's UPDATE reported `UPDATE 0`, and that is precisely what a working policy looks like — so it read as a pass. Nobody had an identity at all; *everything* was refused, including the Super Admin's write, which should have been the tell. The rewrite asserts the identity first (`app.current_role_name()` → `FACILITY_ADMIN`) and only then the refusal. **Before believing a negative result, prove the positive one in the same breath:** show the thing is allowed for someone, or the refusal means nothing. |
+| 2026-12-17 | **When a test fails, the test is a suspect too.** The first end-to-end run came back 57/62, and four of the five failures were my own wrong expectations: the sample draft module is complete and merely unpublished (a DRAFT is not an incomplete module), and both of the sample module's decision points had been answered, not one. Only the fifth was real. Ten minutes of hand-written SQL separated them. The temptation after a red run is to start changing code; the cheaper first move is to ask what the right answer actually is — **fixing code to satisfy a wrong assertion is how a correct system is broken.** |
+| 2026-12-17 | **A limit in a validator may be a rule in disguise.** `passPercent: min(1).max(100)` looked like input hygiene and was in fact the product rule, already written in `lib/content.ts` and already shown to the author by the editor. Because validation runs first, the schema's phrasing won and the author got "Too small: expected number to be >=1". The question that catches this: *if the product changed its mind about this number, how many files would I edit?* More than one means the rule has been copied, and copies drift in silence. |
 | 2026-12-17 | **Five plausible zeros.** Every correlated sub-select in the new repository returned 0 — no admins, no learners, no assignments — and the SQL was valid, so nothing complained. Inside a Drizzle `sql` template a column renders **unqualified**, so `${users.facilityId} = ${facilities.id}` compiled to `WHERE "facility_id" = "id"` and Postgres resolved both names against the subquery's own table: every row compared a facility id to that table's primary key. The fix is three characters per site (`${users}.id`, plus an alias on the inner table); the finding came from computing the same counts in SQL written by hand and comparing. **A count of zero is a number, and a wrong number is the kind that passes review** — an empty list looks like an empty database. When a query aggregates, check it against a total you worked out another way, on data where the right answer is not zero. |
 | 2026-12-17 | **An error's type is part of its contract.** `parseOrThrow` threw a plain `Error` instead of a `ServiceError`, so from B2 onward every malformed field on every endpoint answered 500 NETWORK rather than 422 VALIDATION — the screens showed "Can't reach the server" with a Try again button that could never work, instead of the message beside the field. Three rounds of tests missed it because they all send well-formed bodies and check the *rules*. **Test the bad input too, not only the forbidden one**: the unhappy path through the validator is as much a path as the unhappy path through the policy. |
 | 2026-12-17 | **A policy that permits an UPDATE still has to let it find the rows.** Issuing a fresh invite reported `UPDATE 0` while the UPDATE policy plainly allowed it: an UPDATE must locate its rows first, so the SELECT policies decide what its WHERE clause can match. The same closed SELECT made `INSERT … RETURNING` raise — and Drizzle emits RETURNING for every `.returning()`, which this codebase uses everywhere. Two different symptoms, one cause, and only one of them was loud. **When writing a policy per command, ask what each command has to read before it can write.** |

@@ -49,7 +49,7 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Built and verified: auth (B2), and accounts & facilities (B3)** — marked ✅ below, each
+**Built and verified: auth (B2), accounts & facilities (B3), and content, publishing & assignments (B4.1–B4.3)** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
 
@@ -95,7 +95,7 @@ input rather than the message, suspect the error *type* on the server, not the n
 | ✅ `updateLearner` | `PATCH /learners/:id` | 404 if the learner isn't in the caller's facility. An email change on an unclaimed account re-issues the invite |
 | ✅ `setLearnerActive` | `POST /learners/:id/(de)activate` | Deactivating keeps history and kills the learner's sessions. Reactivating someone who never set a password returns them to INVITED |
 | ✅ `resendInvite` | `POST /learners/:id/invite` | The old link stops working. Refused for an account that is already set up |
-| `assignTraining` | `POST /facilities/:id/assignments` | `userIds × moduleIds`. ACTIVE modules only; skip existing pairs; every user must be in the facility |
+| ✅ `assignTraining` | `POST /facilities/:id/assignments` | `userIds × moduleIds`. ACTIVE modules only; skip existing pairs; every user must be in the facility. Returns `{created, skipped}`; a deactivated learner is refused by name, and a learner outside the caller's facility is 404 — the path's facility decides nothing |
 | `listFacilityAssignments` | `GET /facilities/:id/assignments` | |
 | `getLearnerReport` | `GET /learners/:id/report` | |
 
@@ -109,10 +109,10 @@ input rather than the message, suspect the error *type* on the server, not the n
 | ✅ `setAdminActive` / `resendAdminInvite` / `sendAdminPasswordReset` | `/admin/facility-admins/:id/…` | …`/activate`, `/deactivate`, `/invite`, `/password-reset`. Reset access is refused for an INVITED admin — resend the invite instead |
 | `listActivity` | `GET /admin/activity?facilityId&type&limit` | |
 | `listLeads` | `GET /admin/leads` | Demo requests (D9) |
-| `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete |
-| `saveModuleVideo` | `PUT /admin/modules/:id/video` | https-only URLs (`isSafeMediaUrl`) |
-| `saveCheckpoints` / `saveAssessment` | `PUT /admin/modules/:id/checkpoints`, `…/assessment` | Ids starting with `new-` are created. **Refuse to delete anything a learner has answered** (rewording is fine) |
-| `setModuleStatus` | `POST /admin/modules/:id/status` | Publishing requires `publishProblems()` to be empty; going back to DRAFT is allowed only if never assigned; DISABLED blocks new assignments |
+| ✅ `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete. `GET /admin/modules/:id` returns the whole editor bundle, `answeredCheckpointIds` / `answeredOptionIds` / `answeredQuestionIds` and `publishProblems` included |
+| ✅ `saveModuleVideo` | `PUT /admin/modules/:id/video` | https-only URLs (`isSafeMediaUrl`). Duration is rounded to whole seconds; shortening a video past existing decision points is refused rather than moving them |
+| ✅ `saveCheckpoints` / `saveAssessment` | `PUT /admin/modules/:id/checkpoints`, `…/assessment` | Ids starting with `new-` are created. **Refuse to delete anything a learner has answered** — named by the service, guaranteed by ON DELETE RESTRICT. Each body is the complete set: anything absent is removed. Decision points before a video exists are refused |
+| ✅ `setModuleStatus` | `POST /admin/modules/:id/status` | Publishing requires `publishProblems()` to be empty, and the refusal lists what is missing; going back to DRAFT is allowed only if never assigned; DISABLED blocks new assignments and is always allowed. A DRAFT may be complete — unpublished is not the same as unfinished |
 
 **Not needed on the server:**
 - `resetDemoData` and `subscribe`, which are mock-only.

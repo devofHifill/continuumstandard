@@ -48,28 +48,11 @@ function toFacility(row: typeof facilities.$inferSelect): Facility {
 }
 
 /**
- * Postgres's unique-violation code.
- *
- * Needed because the email check cannot be done by reading first: `users` is behind row-level
- * security, so a Facility Admin asking "is this address taken?" cannot see an account in
- * another facility and would be told no. The unique index is the only component that sees the
- * whole platform, so the insert is attempted and its failure translated. Checking first is
- * still worth doing — it produces the friendly message in the common case — but it is an
- * optimisation, not the guarantee.
+ * Re-exported so callers of this repository need only one import. The implementation moved to
+ * `db/errors.ts` in B4, where the content repository needs the same cause-chain walk for
+ * foreign-key violations.
  */
-export function isUniqueViolation(e: unknown, constraint?: string): boolean {
-  // Walk the cause chain. Drizzle wraps the driver's error in a `DrizzleQueryError`, so
-  // `e.code` is undefined and the Postgres `23505` sits on `e.cause` — which is why the first
-  // version of this function silently never matched and a duplicate email came back as a 500.
-  // Bounded, so a self-referential cause cannot spin here.
-  let current: unknown = e;
-  for (let depth = 0; current != null && depth < 5; depth += 1) {
-    const err = current as { code?: string; constraint?: string; cause?: unknown };
-    if (err.code === "23505" && (!constraint || err.constraint === constraint)) return true;
-    current = err.cause;
-  }
-  return false;
-}
+export { isUniqueViolation } from "../db/errors";
 
 export const EMAIL_UNIQUE_INDEX = "users_email_lower_unique";
 
