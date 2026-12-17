@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and one module of the **Backend API** box — authentication (B2, §5.17). Still **📐 Planned**: the API's remaining modules (B3–B4), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and two modules of the **Backend API** box — authentication (B2, §5.17) and accounts & facilities (B3, §5.18). Still **📐 Planned**: content, assignments and the learner's own views (B4), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, and authentication (B2): see §5.17. The API itself (B3–B4) is still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, and accounts & facilities (B3): see §5.18. Content, assignments and the learner's own endpoints (B4) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -915,6 +915,65 @@ endpoint returned 200.
 
 ---
 
+### 5.18 Administering accounts (B3) 🛠 Built
+
+Eleven endpoints: facilities, Facility Admins, learners, and your own profile. The interesting
+part is not the CRUD — it is the three rules underneath it.
+
+**1. One transaction per operation.** Adding a learner writes three things: the account, its
+invite link, and the line in the activity feed. They go in one transaction, opened by the
+service, and the repositories are handed that transaction instead of opening their own:
+
+```
+service      withRequestContext(ctx, async (tx) => {   ← one transaction, caller's identity set
+repository       insertUser(tx, …)
+repository       issueTokenInTx(tx, …)
+repository       recordEvent(tx, …)
+                 })                                     ← all three, or none
+```
+
+Why it matters for the audit line especially: an event written *afterwards*, in its own
+transaction, is an event that can claim something the data never recorded. Writing it inside
+means the feed and the data cannot disagree. We checked by reconciliation — one facility
+created, one `FACILITY_CREATED`; two people created, two `USER_CREATED`; and the creates that
+were *refused* left no line at all.
+
+**2. 403 and 404 mean different things, deliberately.**
+
+| Situation | Answer | Why |
+|---|---|---|
+| Not signed in | **401** | Sign in and try again |
+| A learner calls an admin endpoint | **403** | A statement about the caller. They already know their own role, so it leaks nothing |
+| A Harbor admin asks for Pinecrest's roster | **404** | A 403 would *confirm Pinecrest exists*. 404 says nothing at all |
+| A Super Admin names no facility | **422** | Nothing was refused and nothing is hidden — the request is simply incomplete |
+
+This is the rule most often got wrong in interviews: "403 for not allowed" sounds right, and it
+quietly turns an API into a directory of what exists. The giveaway question is *"would a 403
+tell the caller something they could not otherwise find out?"*
+
+**3. The facility comes from the session, never from the request.** `/facilities/:id/learners`
+has a facility in the path, and for a Facility Admin that path segment is a *request*, not an
+authority — `resolveFacility` reconciles the two and the session always wins. A Super Admin has
+no facility of their own, so for them the path is the only source, which is why the same
+function demands one.
+
+**What the database had to be taught.** B1.3 closed `auth_tokens` and `sessions` to everyone but
+the sign-in code, which was right until an administrator needed to do two ordinary things:
+invite a learner, and deactivate one. Both were refused. The fix was to widen the policies
+narrowly — a Facility Admin, over a LEARNER, in their own facility, INVITE links only — rather
+than to borrow the authentication context, which is reserved for code that runs *before* a
+session exists. The general shape: **when the database refuses something legitimate, say who may
+do it in the policy; do not route around the policy.**
+
+**And one thing only the database can know.** "Is this email already taken?" cannot be answered
+by looking, because row-level security hides the account in another facility — the honest answer
+from where the admin stands is "no". Only the platform-wide unique index sees everything, so the
+insert is attempted and the violation translated into the message. The friendly check still runs
+first, but it is an optimisation, not the guarantee. Worth remembering as a pattern: **a
+uniqueness rule wider than the caller's visibility can only be enforced by the constraint.**
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1175,6 +1234,12 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 121 | 2026-12-16 | HLD | The proxy performs an **optimistic** check only; the authoritative one lives in the route handlers | Next's own docs say Proxy "should not be used as a full session management or authorization solution": it runs before every matched request and cannot query the database. "No cookie at all" is certainly signed out and can be redirected cheaply; everything else must be decided where the data is | Full authorization in the proxy (either slow, or a check that trusts an unverified cookie) |
 | 122 | 2026-12-16 | HLD | Route protection is **behind `AUTH_MODE`, defaulting to `mock`** | The screens still read from the browser's localStorage, where the server cannot see a session. Switching enforcement on now would redirect every visitor of the mock build to the login page — including the client, mid-review. The flag makes the cutover a deliberate step in B7.1 instead of a surprise | Enforce immediately (breaks the preview awaiting sign-off); leave the proxy unwritten until B7 (the design decision gets made under time pressure later) |
 | 111 | 2026-12-16 | LLD | Row-level security lives in a **hand-written migration**, not in the Drizzle schema | drizzle-kit does not model policies or grants, so keeping them in SQL means it will neither drop nor recreate them. The trade-off is explicit: `ALTER DEFAULT PRIVILEGES` grants a future table row access automatically, but a new facility-owned table gets **no policy** until someone writes one | Declare policies with `pgPolicy` in TypeScript (drift between what Drizzle thinks exists and what does) |
+| 126 | 2026-12-17 | LLD | **One transaction per operation**, opened by the service; repositories take a `tx` rather than opening their own | Adding a learner writes the account, its invite link and the audit line. An audit line written in its own transaction can describe something that was rolled back. It also removes a real hazard: a second `db.transaction` takes a *different* pooled connection, which cannot see the first one's uncommitted account and would block on the foreign key until something timed out | Each repository opens its own transaction (what B2's auth repository does, which is right there because sign-in has nothing to join) |
+| 127 | 2026-12-17 | HLD | **404, not 403, for another facility's data; 403 only for a role that cannot perform the operation at all** | A 403 confirms the record exists, which turns the API into a directory of facilities and people. A role refusal says nothing the caller did not already know about themselves, so it can be honest | 403 everywhere (leaks existence); 404 everywhere (hides genuine permission errors from a developer, and from the UI, which would show "not found" for "not allowed") |
+| 128 | 2026-12-17 | LLD | When the database refuses something legitimate, **widen the policy narrowly**; do not borrow the authentication context | B1.3 reserved `auth_context` for code running before a session exists and promised `grep auth_context` would list every use. Routing an administrator's write through it would make that promise false, and splitting the write into two transactions would let a crash leave a learner with no invite, or signed in after being deactivated | Second transaction in the auth context; a `SECURITY DEFINER` function (hides the rule from the policy, where a reader looks for it) |
+| 129 | 2026-12-17 | LLD | A **uniqueness rule wider than the caller's visibility** is enforced by the constraint, not by a lookup | A Facility Admin cannot see an account in another facility, so "is this email free?" is answered — truthfully from where they stand — yes. Only the platform-wide unique index sees everything. So the insert is attempted and its violation translated; the friendly pre-check stays as an optimisation, not as the guarantee | Query first and trust it (wrong across tenants); widen the read policy so the check can see every account (leaks who exists elsewhere) |
+| 130 | 2026-12-17 | LLD | Activity messages are **composed at write time and stored as text** | The feed must stay readable after the people and facilities it mentions are renamed or gone — which is also why both foreign keys are ON DELETE SET NULL. Rendering from ids later would quietly rewrite history | Store ids and render on read (yesterday's events change when someone is renamed) |
+| 131 | 2026-12-17 | LLD | Reactivating an account with **no password returns it to INVITED**, not ACTIVE | An ACTIVE account with no password hash can never sign in. It would look like a fault to the administrator and to the person, rather than an invitation nobody has accepted | Always ACTIVE (a broken-looking account); refuse reactivation until they accept (an admin cannot undo their own mistake) |
 
 ---
 
@@ -1182,6 +1247,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **Five plausible zeros.** Every correlated sub-select in the new repository returned 0 — no admins, no learners, no assignments — and the SQL was valid, so nothing complained. Inside a Drizzle `sql` template a column renders **unqualified**, so `${users.facilityId} = ${facilities.id}` compiled to `WHERE "facility_id" = "id"` and Postgres resolved both names against the subquery's own table: every row compared a facility id to that table's primary key. The fix is three characters per site (`${users}.id`, plus an alias on the inner table); the finding came from computing the same counts in SQL written by hand and comparing. **A count of zero is a number, and a wrong number is the kind that passes review** — an empty list looks like an empty database. When a query aggregates, check it against a total you worked out another way, on data where the right answer is not zero. |
+| 2026-12-17 | **An error's type is part of its contract.** `parseOrThrow` threw a plain `Error` instead of a `ServiceError`, so from B2 onward every malformed field on every endpoint answered 500 NETWORK rather than 422 VALIDATION — the screens showed "Can't reach the server" with a Try again button that could never work, instead of the message beside the field. Three rounds of tests missed it because they all send well-formed bodies and check the *rules*. **Test the bad input too, not only the forbidden one**: the unhappy path through the validator is as much a path as the unhappy path through the policy. |
+| 2026-12-17 | **A policy that permits an UPDATE still has to let it find the rows.** Issuing a fresh invite reported `UPDATE 0` while the UPDATE policy plainly allowed it: an UPDATE must locate its rows first, so the SELECT policies decide what its WHERE clause can match. The same closed SELECT made `INSERT … RETURNING` raise — and Drizzle emits RETURNING for every `.returning()`, which this codebase uses everywhere. Two different symptoms, one cause, and only one of them was loud. **When writing a policy per command, ask what each command has to read before it can write.** |
+| 2026-12-17 | **Look for the wrapper before reading the error.** The duplicate-email check never matched, because Drizzle wraps the driver's error: `e.code` was undefined and Postgres's `23505` sat on `e.cause`. The first version returned false for every duplicate, so a clear "that address is in use" became a 500. Libraries wrap errors to add context; the code you are switching on moves down a level when they do. **Print the error object once before writing a predicate about it.** |
 | 2026-12-17 | **A status recorded in two places is a status that will disagree with itself.** B2 was marked done in its own section heading and still ⬜ 0 / 8 in the overview table at the top of the same file — both written in the same document, both written by me, one of them updated when the work landed. Three more rows had drifted the same way across the roadmap and this document. None of it was found by reading the trackers, which agreed with each other often enough to look fine; it was found by reading them **against the repository**. The fix for the drift is a convention (a phase's status reflects its own tasks; blockers elsewhere are linked, not copied), but the fix for *not noticing* is to check documents against the thing they describe, never against other documents. |
 | 2026-12-16 | **Two checks agreeing proves nothing when they fail the same way.** I believed the deployment scripts had been committed with CRLF endings, because two separate checks said so: `grep -c $'\r'` reported 76, and a Python byte count agreed. Both were wrong, and wrong *identically* — each had lost a backslash passing through a shell heredoc, so one counted every line in the file (76 was simply its line count) and the other searched for the literal two-character text `\r\n`. They looked independent; they shared a failure mode. An `od -c` dump of the raw bytes settled it in one command. **Cross-checks are only independent if they do not share a mechanism** — and when a measurement must be right, read the bytes rather than something derived from them. |
 | 2026-12-16 | **A plausible number is the dangerous kind of wrong.** "76 CR bytes" was believable enough to act on for several steps; had the broken check returned 0 or a million I would have questioned it immediately. The habit that would have caught it in seconds is the one from the argon2 mutation test: run the check against a case you *know* is bad and a case you *know* is good before trusting what it says about the case in question. A measuring instrument needs calibrating too — see [the mutation-testing lesson](#10-lessons-learned-living-record) above. |

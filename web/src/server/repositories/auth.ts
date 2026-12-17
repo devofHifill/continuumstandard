@@ -300,3 +300,37 @@ export async function deleteDeadAuthTokens(): Promise<number> {
     .returning({ tokenHash: authTokens.tokenHash });
   return deleted.length;
 }
+
+/**
+ * Issue a fresh invite or reset link **inside the caller's transaction** (B3.4, B3.5).
+ *
+ * The functions above each open their own transaction in the authentication context, which is
+ * right for signing in — there is no session yet, so there is nothing to join. Administration
+ * is the opposite case: adding a learner writes the account, its invite link and the activity
+ * line, and either all three happen or none do. Opening a second transaction here would take a
+ * second pooled connection that cannot see the uncommitted account, and would block on its
+ * foreign key until something timed out.
+ *
+ * So this one takes the transaction it is given and runs under the caller's own context. The
+ * policies in migration 0003 decide whether that caller may do it: a Super Admin may issue
+ * either kind, a Facility Admin only an INVITE for a learner of their own.
+ *
+ * Replacing the previous unused link of the same purpose is part of the same statement pair,
+ * because "resend the invite" must stop the old email from working (handover §3).
+ */
+export async function issueTokenInTx(
+  tx: Tx,
+  input: { tokenHash: string; userId: string; purpose: AuthTokenPurpose; expiresAt: Date },
+): Promise<void> {
+  await tx
+    .update(authTokens)
+    .set({ usedAt: new Date() })
+    .where(
+      and(
+        eq(authTokens.userId, input.userId),
+        eq(authTokens.purpose, input.purpose),
+        isNull(authTokens.usedAt),
+      ),
+    );
+  await tx.insert(authTokens).values(input);
+}
