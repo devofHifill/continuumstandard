@@ -94,3 +94,40 @@ describe("the learner's view of a knowledge check", () => {
     expect(Object.keys(assessmentQuestions)).toContain("feedback");
   });
 });
+
+/**
+ * Where the rationale hold-back for review lives (B4.7).
+ *
+ * B4.6 could keep the answer key out of a response by not selecting the column. This one
+ * cannot: the same query must return a rationale for an answered decision and withhold it for
+ * an unanswered one, in the same result set. So the condition is pushed into SQL as a `CASE`
+ * over the left-joined response, which means an unearned rationale is never read out of the
+ * table \u2014 rather than being fetched and dropped in a later `map` that an edit could remove
+ * without any test noticing.
+ *
+ * These tests pin *where* the decision is made. That it produces the right answer is proved
+ * over HTTP against real rows.
+ */
+describe("rationales for review", () => {
+  async function reviewSource(): Promise<string> {
+    const repository = await import("./learning");
+    return repository.listCheckpointsForReview.toString();
+  }
+
+  it("decides in SQL, on whether a response exists", async () => {
+    const source = await reviewSource();
+    expect(source).toContain("CASE WHEN");
+    expect(source).toContain("IS NOT NULL");
+  });
+
+  it("lifts the hold-back only for an explicit reveal", async () => {
+    const source = await reviewSource();
+    // Both rationale columns are chosen by the same flag; neither is selected unconditionally.
+    expect(source.match(/revealAll/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("guards the right field names", () => {
+    expect(Object.keys(decisionCheckpoints)).toContain("generalRationale");
+    expect(Object.keys(checkpointOptions)).toContain("rationale");
+  });
+});

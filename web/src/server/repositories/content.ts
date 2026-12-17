@@ -41,7 +41,7 @@ import {
 
 // ── Mappers ───────────────────────────────────────────────
 
-function toModule(row: typeof trainingModules.$inferSelect): TrainingModule {
+export function toModule(row: typeof trainingModules.$inferSelect): TrainingModule {
   return {
     id: row.id,
     title: row.title,

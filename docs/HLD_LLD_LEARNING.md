@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21) and the knowledge check (B4.6, §5.22). Still **📐 Planned**: the learner's own views and reports (B4.7–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22) and the learner views and facility reports (B4.7, §5.23). Still **📐 Planned**: the platform summary and leads (B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, and the knowledge check (B4.6): see §5.22. The learner's own endpoints and the reports (B4.7–B4.8) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, and the learner views and facility reports (B4.7): see §5.23. The platform summary and leads (B4.8) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1208,6 +1208,92 @@ implemented and still defeat the thing it was built to measure.**
 
 ---
 
+
+### 5.23 One builder, three readers (B4.7) 🛠 Built
+
+Six endpoints went in at once, and the interesting thing about them is how little code they are.
+
+#### The shape that made it small
+
+Look at the view types the frontend agreed to months earlier:
+
+```
+MyTrainingItem            the learner's training card
+MyTrainingDetail  = Item  + their decision-point answers
+LearnerReport     = { learner, items: MyTrainingDetail[] }
+```
+
+The admin's report **is** the learner's view, read by somebody else. So there is one builder and
+three callers, not three implementations. That is worth insisting on, because the alternative
+fails in a particular, horrible way: an admin report and a learner's own screen that disagree.
+Nobody can debug "the dashboard says I finished it and my screen says I haven't" — there is no
+single wrong number to find, only two code paths that drifted.
+
+The same reasoning one level up. The facility summary counts its assignment statuses **from the
+rows the assignments table returns**, not from its own `GROUP BY`:
+
+> A dashboard reading "14 completed" above a table in which thirteen rows read COMPLETED is a
+> bug report nobody can act on. Two numbers that must agree should come from one list.
+
+It costs one query the table needed anyway.
+
+#### Derived, not stored
+
+`learner_progress.status` exists, and every one of these endpoints ignores it, recomputing with
+`deriveStatus`. The stored value is *the player's* account of things; the derived one also knows
+that a knowledge check was passed, or that a module's questions were removed since. Running the
+shared function everywhere is why the learner's card and the admin's table cannot disagree.
+
+#### Withholding, when you cannot do it by not fetching
+
+B4.6 kept the answer key out of a response by not selecting the column. That trick does not work
+here. One query must return a rationale for an answered decision and withhold it for an
+unanswered one, **in the same result set**, so the choice cannot be made by naming columns.
+
+The weak version is to fetch everything and strip it in a `map` afterwards. The stronger one is
+to push the condition into SQL:
+
+```sql
+CASE WHEN r.id IS NOT NULL THEN c.general_rationale END
+```
+
+… over a `LEFT JOIN` on the learner's own response. A rationale the learner has not earned is
+then never read out of the table at all — rather than fetched and dropped by a line someone
+could delete without a single test turning red.
+
+**Why "answered" and not "finished".** It would seem natural to release everything once a module
+is COMPLETED. It is wrong: a module can be rewatched, and an unanswered decision can still be
+answered for the first time (B4.4 — the first answer wins). Finishing the module does not make
+the untouched rationales safe; being answered is the only thing that does.
+
+#### 403 or 404, and why it is not one rule
+
+B4.4 answers **404** to an administrator asking for a learner's playback, because the path names
+a module and a 403 would confirm that module exists. It is tempting to make that the rule
+everywhere. It should not be:
+
+| Request | Answer | Because |
+|---|---|---|
+| `GET /me/training/:moduleId` | 404 | the path **names** something; 403 would confirm it |
+| `GET /me/training` | 403 | names nothing — there is no existence to hide |
+
+Answering 404 for the collection would tell a Facility Admin that their own training list does
+not exist, which is simply untrue. **The 404-not-403 rule is about hiding *which records exist*,
+so it applies exactly where a record is named** — and nowhere else.
+
+#### Two mistakes worth recording
+
+The suite caught `getLearnerReport` with no `requireAdmin` at all: a learner could read their own
+record through an administrator's endpoint. Harmless today, since the data was their own — and
+precisely why it had to be fixed before the report grows. **A role check belongs at the endpoint
+whether or not today's data would leak.**
+
+And `assigned_by` instead of `assigned_by_id`: a column name written from memory into a hand-made
+sub-select, where the type checker cannot see it. Every hand-written SQL string is a place where
+the compiler stops helping.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1492,6 +1578,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 147 | 2026-12-17 | LLD | The attempt body has no score or pass field, and an answer must be one of **its own question's** options | A score computed on the learner's machine is a claim. Omitting the field is better than validating it, because there is then nothing to argue about. The per-question check matters because a foreign key proves the option row exists, not that it belongs to the question it was submitted for | Accept and verify a client score (invites the argument); trust the foreign key alone (an attempt graded against another question's options) |
 | 148 | 2026-12-17 | LLD | The attempt limit is enforced by taking the learner's progress row `FOR UPDATE` for the transaction | Attempts accumulate by design, so no unique constraint can count them; two tabs would each see one attempt left. The progress row works as a per-learner, per-module mutex because reaching the knowledge check requires finishing the video, which writes it | A unique index (nothing to make unique); counting without a lock (the race is the whole problem); serialisable isolation (a retry loop on every submission for one rule); an advisory lock (the same effect, with a key to invent and no row to point at) |
 | 149 | 2026-12-17 | HLD | Correct answers and explanations are released only on a pass or when no attempt remains — but which *questions* were wrong is reported either way | Feedback is useless after the fact and dangerous before it. Revealing the key when no retry remains costs nothing and is where the learning happens. The per-question flag is part of the frontend's results screen; with unlimited retries it also makes passing an exercise in elimination, which is a product decision rather than a bug — ROADMAP Q8 | Reveal everything on every attempt (a two-attempt pass for anyone); reveal nothing until a pass (a learner who runs out never finds out what was right); silently drop the per-question flag (breaks the agreed results screen) |
+| 150 | 2026-12-17 | HLD | The admin's learner report is built by the **same function** as the learner's own view, and the facility summary counts from the **same rows** as its assignments table | Two numbers that must agree should come from one list. The failure mode of duplicating them is a report that contradicts the learner's screen, with no single wrong value to find — only two paths that drifted | Separate optimised queries per screen (faster, and they diverge the first time a rule changes); a materialised summary table (a cache to invalidate, for a page nobody loads often) |
+| 151 | 2026-12-17 | LLD | A rationale is released per decision point, only when that decision has been **answered**, and the condition is a SQL `CASE` over the left-joined response | One result set must both reveal and withhold, so columns cannot decide it. Putting the condition in SQL means an unearned rationale is never read from the table, rather than fetched and dropped by a `map` an edit could remove silently. "Answered" rather than "module finished", because a rewatch can still answer an untouched decision for the first time | Strip after fetching (one deleted line leaks everything, and no test fails); release on completion (a rewatch would walk into spoiled decisions); never release (the review screen loses its point) |
+| 152 | 2026-12-17 | HLD | 404 for a request that **names** a record the caller may not see; 403 for a collection | The 404-not-403 rule exists to stop the API confirming which records exist. A collection names nothing, so there is nothing to confirm, and answering 404 would tell a Facility Admin their own training list does not exist | 404 everywhere (simpler to state, and it lies); 403 everywhere (turns every named module into an existence oracle) |
+| 153 | 2026-12-17 | LLD | Progress status is **recomputed on every read** rather than trusted from `learner_progress.status` | The stored value is the player's account of things; it does not know that a knowledge check was passed, or that a module's questions were removed since. Deriving it with the shared function is what makes the learner's card and the admin's table agree by construction | Trust the stored column (two screens disagree the moment anything else changes a module); recompute and write back on read (a GET that writes, and a race between two readers) |
 
 ---
 
@@ -1499,6 +1589,8 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A role check belongs at the endpoint whether or not today's data would leak.** `getLearnerReport` shipped its first run with no admin check: a learner could read their own record through an administrator's endpoint. Nothing leaked — the record was theirs — so it would have been easy to argue it did not matter. It matters because the reasoning "this is safe" was about *the data the endpoint happens to return today*, and that changes. The guard encodes who the endpoint is **for**, which is a stabler fact than what it currently contains. |
+| 2026-12-17 | **A rule derived from one case is not yet a rule.** 404-instead-of-403 was decided for playback, where the path names a module. Applied blindly to a collection it would have told an administrator that their own training list does not exist. The rule is not "always 404" but "do not confirm which records exist" — and only a request that *names* a record can confirm anything. **When reusing a decision, carry its reason across, not its outcome.** |
 | 2026-12-17 | **A unique constraint forbids; a lock counts.** Most rules in this API are enforced by something the database refuses outright — one response per checkpoint, one email per user. The attempt limit looked the same and is not: attempts are *meant* to pile up, so there is nothing to forbid, and "at most three" can only be checked by counting what is already there. A count without a lock is a race by construction, however careful the code around it looks. **Ask of every rule: can the database refuse this, or must something count it? Only the second kind needs `FOR UPDATE`** — and the first kind should never be given one. |
 | 2026-12-17 | **"The UI does not show it" is not a security property.** The answer key is kept from learners by a query that does not select it, not by a screen that does not render it — because a field in a response has already left the building, whatever the page does with it. The useful habit is to stop asking what the interface displays and ask what is in the bytes. It also changes what a test can check: rendering is hard to pin down, while "this query does not name that column" is a string you can assert. |
 | 2026-12-17 | **A constraint tells you two numbers are related, never which one to move.** `learner_progress` requires the resume point to be at or behind the furthest point reached. A client that reports `position: 120, furthest: 0` violates it, and there are two valid repairs: pull the position back to 0, or push the furthest point up to 120. Both satisfy the database; one of them silently rewinds the learner by two minutes. The constraint is silent on which is right, because that is a question about *what the data means* — and here the meaning settles it, since being at 2:00 is itself proof of having reached 2:00. **Treat a check constraint as a question to answer, not an answer.** |

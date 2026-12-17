@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { CheckpointOption, CheckpointResponse, DecisionCheckpoint, LearnerProgress } from "@/lib/types";
 import type { Tx } from "../db/context";
 import {
@@ -7,6 +7,8 @@ import {
   assessmentAttempts,
   assessmentQuestions,
   attemptAnswers,
+  trainingAssignments,
+  trainingModules,
   checkpointOptions,
   checkpointResponses,
   decisionCheckpoints,
@@ -389,4 +391,210 @@ export async function markCompleted(tx: Tx, userId: string, moduleId: string): P
   if (rows.length > 1) {
     throw new Error(`Completing ${moduleId} for ${userId} affected ${rows.length} rows.`);
   }
+}
+
+// ── The learner's own views, and the admin reports built from them (B4.7) ────────────────────────
+
+export interface AssignedModuleRow {
+  module: typeof trainingModules.$inferSelect;
+  assignedAt: Date;
+  videoDurationSec: number;
+  checkpointCount: number;
+  answeredCount: number;
+  assessmentId: string | null;
+  questionCount: number;
+  passPercent: number | null;
+  maxAttempts: number | null;
+}
+
+/**
+ * Every module assigned to one learner, with the counts a training card needs.
+ *
+ * The counts are correlated sub-selects rather than joins because a join across checkpoints,
+ * responses and questions multiplies rows against each other and every count comes out wrong.
+ * Outer references are **qualified** (`${trainingAssignments}.user_id`): inside a `sql` template
+ * a bare column renders unqualified and is captured by the sub-select's own tables, which is
+ * what made B3's first five counts read zero.
+ */
+export async function listAssignedModules(tx: Tx, userId: string): Promise<AssignedModuleRow[]> {
+  const rows = await tx
+    .select({
+      module: trainingModules,
+      assignedAt: trainingAssignments.assignedAt,
+      videoDurationSec: sql<number>`(
+        SELECT coalesce(max(v.duration_sec), 0) FROM ${scenarioVideos} v
+         WHERE v.module_id = ${trainingAssignments}.module_id
+      )`,
+      checkpointCount: sql<number>`(
+        SELECT count(*) FROM ${decisionCheckpoints} c
+          JOIN ${scenarioVideos} v ON v.id = c.video_id
+         WHERE v.module_id = ${trainingAssignments}.module_id
+      )`,
+      answeredCount: sql<number>`(
+        SELECT count(*) FROM ${checkpointResponses} r
+          JOIN ${decisionCheckpoints} c ON c.id = r.checkpoint_id
+          JOIN ${scenarioVideos} v ON v.id = c.video_id
+         WHERE v.module_id = ${trainingAssignments}.module_id
+           AND r.user_id = ${trainingAssignments}.user_id
+      )`,
+      assessmentId: sql<string | null>`(
+        SELECT k.id FROM ${knowledgeAssessments} k
+         WHERE k.module_id = ${trainingAssignments}.module_id LIMIT 1
+      )`,
+      questionCount: sql<number>`(
+        SELECT count(*) FROM ${assessmentQuestions} q
+          JOIN ${knowledgeAssessments} k ON k.id = q.assessment_id
+         WHERE k.module_id = ${trainingAssignments}.module_id
+      )`,
+      passPercent: sql<number | null>`(
+        SELECT k.pass_percent FROM ${knowledgeAssessments} k
+         WHERE k.module_id = ${trainingAssignments}.module_id LIMIT 1
+      )`,
+      maxAttempts: sql<number | null>`(
+        SELECT k.max_attempts FROM ${knowledgeAssessments} k
+         WHERE k.module_id = ${trainingAssignments}.module_id LIMIT 1
+      )`,
+    })
+    .from(trainingAssignments)
+    .innerJoin(trainingModules, eq(trainingModules.id, trainingAssignments.moduleId))
+    .where(eq(trainingAssignments.userId, userId))
+    .orderBy(desc(trainingAssignments.assignedAt), asc(trainingModules.title));
+
+  return rows.map((r) => ({
+    module: r.module,
+    assignedAt: r.assignedAt,
+    videoDurationSec: Number(r.videoDurationSec),
+    checkpointCount: Number(r.checkpointCount),
+    answeredCount: Number(r.answeredCount),
+    assessmentId: r.assessmentId,
+    questionCount: Number(r.questionCount),
+    passPercent: r.passPercent === null ? null : Number(r.passPercent),
+    maxAttempts: r.maxAttempts === null ? null : Number(r.maxAttempts),
+  }));
+}
+
+/** Every progress row this learner has, for composing training rows without a query each. */
+export async function listProgressForUser(tx: Tx, userId: string) {
+  return tx.select().from(learnerProgress).where(eq(learnerProgress.userId, userId));
+}
+
+/** Every attempt this learner has made, newest first, across all of their knowledge checks. */
+export async function listAttemptsForUser(tx: Tx, userId: string) {
+  return tx
+    .select({
+      id: assessmentAttempts.id,
+      assessmentId: assessmentAttempts.assessmentId,
+      scorePercent: assessmentAttempts.scorePercent,
+      passed: assessmentAttempts.passed,
+      submittedAt: assessmentAttempts.submittedAt,
+    })
+    .from(assessmentAttempts)
+    .where(eq(assessmentAttempts.userId, userId))
+    .orderBy(desc(assessmentAttempts.submittedAt), desc(assessmentAttempts.id));
+}
+
+export interface ReviewedCheckpoint {
+  id: string;
+  videoId: string;
+  timestampSec: number;
+  prompt: string;
+  sortOrder: number;
+  generalRationale: string | null;
+  options: { id: string; label: string; rationale: string | null }[];
+  response?: { id: string; userId: string; checkpointId: string; optionId: string; answeredAt: Date };
+}
+
+/**
+ * One module's decision points for review, with the rationales **the database itself withholds**.
+ *
+ * A rationale explains why a choice was right, so showing it for a decision the learner has not
+ * yet answered gives away the answer — and a module can be rewatched, where an unanswered
+ * checkpoint can still be answered for the first time (B4.4: the first answer wins). So being
+ * finished with a module does not make its unanswered rationales safe to send; being *answered*
+ * is the only thing that does.
+ *
+ * Unlike the answer key in B4.6, this cannot be settled by choosing columns: the same query must
+ * return the rationale for answered checkpoints and not for the rest. So the condition goes into
+ * SQL as a `CASE` over the left-joined response, and a rationale the learner has not earned is
+ * never read out of the table at all, rather than being fetched and dropped in a later `map`
+ * that someone could edit out.
+ *
+ * `revealAll` is for administrators reading a learner's report: they are assessing the learner,
+ * not being taught, and they can already open the module in the editor.
+ */
+export async function listCheckpointsForReview(
+  tx: Tx,
+  userId: string,
+  moduleId: string,
+  revealAll: boolean,
+): Promise<ReviewedCheckpoint[]> {
+  // `answered` is the whole gate; `revealAll` lifts it for an admin.
+  const answered = sql`${checkpointResponses.id} IS NOT NULL`;
+
+  const checkpoints = await tx
+    .select({
+      id: decisionCheckpoints.id,
+      videoId: decisionCheckpoints.videoId,
+      timestampSec: decisionCheckpoints.timestampSec,
+      prompt: decisionCheckpoints.prompt,
+      sortOrder: decisionCheckpoints.sortOrder,
+      generalRationale: revealAll
+        ? decisionCheckpoints.generalRationale
+        : sql<string | null>`CASE WHEN ${answered} THEN ${decisionCheckpoints.generalRationale} END`,
+      responseId: checkpointResponses.id,
+      responseOptionId: checkpointResponses.optionId,
+      answeredAt: checkpointResponses.answeredAt,
+    })
+    .from(decisionCheckpoints)
+    .innerJoin(scenarioVideos, eq(scenarioVideos.id, decisionCheckpoints.videoId))
+    .leftJoin(
+      checkpointResponses,
+      and(eq(checkpointResponses.checkpointId, decisionCheckpoints.id), eq(checkpointResponses.userId, userId)),
+    )
+    .where(eq(scenarioVideos.moduleId, moduleId))
+    .orderBy(asc(decisionCheckpoints.timestampSec), asc(decisionCheckpoints.sortOrder));
+
+  if (checkpoints.length === 0) return [];
+
+  const options = await tx
+    .select({
+      id: checkpointOptions.id,
+      checkpointId: checkpointOptions.checkpointId,
+      label: checkpointOptions.label,
+      rationale: revealAll
+        ? checkpointOptions.rationale
+        : sql<string | null>`CASE WHEN ${answered} THEN ${checkpointOptions.rationale} END`,
+    })
+    .from(checkpointOptions)
+    .leftJoin(
+      checkpointResponses,
+      and(
+        eq(checkpointResponses.checkpointId, checkpointOptions.checkpointId),
+        eq(checkpointResponses.userId, userId),
+      ),
+    )
+    .where(inArray(checkpointOptions.checkpointId, checkpoints.map((c) => c.id)))
+    .orderBy(asc(checkpointOptions.sortOrder));
+
+  return checkpoints.map((c) => ({
+    id: c.id,
+    videoId: c.videoId,
+    timestampSec: c.timestampSec,
+    prompt: c.prompt,
+    sortOrder: c.sortOrder,
+    generalRationale: c.generalRationale,
+    options: options
+      .filter((o) => o.checkpointId === c.id)
+      .map(({ id, label, rationale }) => ({ id, label, rationale })),
+    response:
+      c.responseId && c.responseOptionId && c.answeredAt
+        ? {
+            id: c.responseId,
+            userId,
+            checkpointId: c.id,
+            optionId: c.responseOptionId,
+            answeredAt: c.answeredAt,
+          }
+        : undefined,
+  }));
 }
