@@ -7,9 +7,10 @@ import * as schema from "./schema";
 /**
  * The database connection (B1).
  *
- * `node-postgres` rather than a provider-specific driver, so the same code talks to the
- * local Docker container and to Neon over the standard Postgres protocol — one driver, no
- * environment-shaped differences in behaviour.
+ * `node-postgres` rather than a provider-specific driver, so the same code talks to the local
+ * Docker container and to the Postgres container on the VPS over the standard protocol — one
+ * driver, no environment-shaped differences in behaviour. That is also what made BD6 a
+ * deployment-only change: `DATABASE_URL` points somewhere else and nothing here cares.
  *
  * The pool connects as the **application role**, which is not the schema owner and therefore
  * cannot bypass row-level security (BD5). Migrations use MIGRATION_DATABASE_URL instead.
@@ -26,7 +27,9 @@ declare global {
 function createPool(): Pool {
   return new Pool({
     connectionString: dbEnv().DATABASE_URL,
-    // Keep well under Neon's connection ceiling; serverless instances each hold a pool.
+    // One long-running Node process per environment under BD6, so this pool is the only one
+    // against that database; 10 is comfortable for a few hundred users and well under the
+    // container's default 100 connections.
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

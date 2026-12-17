@@ -49,8 +49,14 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Auth endpoints are built and verified (B2).** The rest of this document is still the
+**Built and verified: auth (B2), and accounts & facilities (B3)** — marked ✅ below, each
+exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
+
+One correction to the shape above, found while building B3: a failed field validation answers
+**422 VALIDATION with the message written for the field**, not 500. It really did answer 500 for
+a while, which the UI shows as "Can't reach the server" — so if a form ever shows that for bad
+input rather than the message, suspect the error *type* on the server, not the network.
 
 ### Auth & profile
 | Method | Suggested endpoint | Who | Notes |
@@ -62,7 +68,7 @@ specification.
 | ✅ `checkAuthToken` | `GET /auth/tokens/:token?purpose=` | anyone | Invite or reset link: unknown, used or expired → the same VALIDATION error |
 | ✅ `completeAuthToken` | `POST /auth/tokens/:token` | anyone | Single use. Set the password, activate an INVITED user, then sign in |
 | ✅ `changePassword` | `POST /me/password` | signed in | Requires the current password |
-| `updateMyProfile` | `PATCH /me` | signed in | Name and job title only. Email and role can't be changed here |
+| ✅ `updateMyProfile` | `PATCH /me` | signed in | Name and job title only. Email and role can't be changed here — both are ignored if sent |
 
 ### Public website
 | `submitDemoRequest` | `POST /public/demo-requests` | anyone | Re-validate every field (lengths are in `publicSite.ts`), rate-limit, add a captcha or honeypot. Shows up as a Lead |
@@ -84,11 +90,11 @@ specification.
 | Method | Suggested endpoint | Notes |
 |---|---|---|
 | `getFacilitySummary` | `GET /facilities/:id/summary` | |
-| `listFacilityLearners` | `GET /facilities/:id/learners` | |
-| `createLearner` | `POST /facilities/:id/learners` | Creates an INVITED learner and emails a set-password link. Email unique platform-wide |
-| `updateLearner` | `PATCH /learners/:id` | 404 if the learner isn't in the caller's facility |
-| `setLearnerActive` | `POST /learners/:id/(de)activate` | Deactivating keeps history and kills the learner's sessions |
-| `resendInvite` | `POST /learners/:id/invite` | The old link stops working |
+| ✅ `listFacilityLearners` | `GET /facilities/:id/learners` | With per-learner assigned / not started / in progress / completed |
+| ✅ `createLearner` | `POST /facilities/:id/learners` | Creates an INVITED learner and emails a set-password link (delivery is B6.2). Email unique platform-wide — including addresses held in facilities the caller cannot see |
+| ✅ `updateLearner` | `PATCH /learners/:id` | 404 if the learner isn't in the caller's facility. An email change on an unclaimed account re-issues the invite |
+| ✅ `setLearnerActive` | `POST /learners/:id/(de)activate` | Deactivating keeps history and kills the learner's sessions. Reactivating someone who never set a password returns them to INVITED |
+| ✅ `resendInvite` | `POST /learners/:id/invite` | The old link stops working. Refused for an account that is already set up |
 | `assignTraining` | `POST /facilities/:id/assignments` | `userIds × moduleIds`. ACTIVE modules only; skip existing pairs; every user must be in the facility |
 | `listFacilityAssignments` | `GET /facilities/:id/assignments` | |
 | `getLearnerReport` | `GET /learners/:id/report` | |
@@ -97,10 +103,10 @@ specification.
 | Method | Suggested endpoint | Notes |
 |---|---|---|
 | `getPlatformSummary` | `GET /admin/summary` | |
-| `listFacilityRows` / `createFacility` / `updateFacility` | `GET/POST /admin/facilities`, `PATCH /admin/facilities/:id` | |
-| `setFacilityActive` | `POST /admin/facilities/:id/(de)activate` | Switching off blocks sign-in and ends the sessions of everyone in that facility. Nothing is deleted |
-| `listFacilityAdmins` / `createFacilityAdmin` / `updateFacilityAdmin` | `/admin/facility-admins…` | Several admins per facility are allowed (D11). Created as INVITED |
-| `setAdminActive` / `resendAdminInvite` / `sendAdminPasswordReset` | `/admin/facility-admins/:id/…` | |
+| ✅ `listFacilityRows` / `createFacility` / `updateFacility` | `GET/POST /admin/facilities`, `PATCH /admin/facilities/:id` | Names are unique case-insensitively |
+| ✅ `setFacilityActive` | `POST /admin/facilities/:id/(de)activate` | Switching off blocks sign-in and ends the sessions of everyone in that facility, in the same transaction. Nothing is deleted |
+| ✅ `listFacilityAdmins` / `createFacilityAdmin` / `updateFacilityAdmin` | `/admin/facility-admins…` | Several admins per facility are allowed (D11). Created as INVITED. Editing cannot move an admin between facilities |
+| ✅ `setAdminActive` / `resendAdminInvite` / `sendAdminPasswordReset` | `/admin/facility-admins/:id/…` | …`/activate`, `/deactivate`, `/invite`, `/password-reset`. Reset access is refused for an INVITED admin — resend the invite instead |
 | `listActivity` | `GET /admin/activity?facilityId&type&limit` | |
 | `listLeads` | `GET /admin/leads` | Demo requests (D9) |
 | `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete |
