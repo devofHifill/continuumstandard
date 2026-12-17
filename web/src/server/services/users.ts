@@ -42,8 +42,11 @@ export interface CreatedPerson {
  * not 403 (handover §2). The role check is the application's own: a Facility Admin can see
  * their colleague's row, and an admin is not a learner, so `setLearnerActive` on another
  * admin must be "not found" rather than a quiet success on the wrong kind of account.
+ *
+ * Exported since B4.3, so assigning training scopes learners by exactly this rule rather
+ * than by a second copy of it that could drift.
  */
-async function managedPerson(tx: Tx, id: string, role: Role, what: string): Promise<User> {
+export async function managedPerson(tx: Tx, id: string, role: Role, what: string): Promise<User> {
   const user = await accounts.findUser(tx, id);
   if (!user || user.role !== role) throw notFound(`${what} not found.`);
   return user;

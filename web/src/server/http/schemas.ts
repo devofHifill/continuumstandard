@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { activityTypeEnum } from "../db/schema/enums";
 import { ServiceError } from "@/lib/data/service";
 
 /**
@@ -116,4 +117,148 @@ export const adminUpdateSchema = adminInputSchema.omit({ facilityId: true });
 export const profileSchema = z.object({
   name: trimmed(80, "Enter your name.", "Keep your name under 80 characters."),
   jobTitle: optionalText(80),
+});
+
+// ── Training content (B4.1–B4.3) ──────────────────────────
+//
+// These schemas check *shape*, not rules: that a timestamp is a number, that an id is a
+// non-empty string. Whether the decision points are far enough apart, or the pass mark sane,
+// is `src/lib/content.ts`'s job — the same functions the editor uses, so the messages match
+// what the author already saw. Validating twice in two vocabularies is how the two drift.
+//
+// B4 found out what that costs. These schemas first carried `passPercent: min(1).max(100)`,
+// which is a *rule*, and the rule was already written in `assessmentProblems`. Zod got there
+// first and answered "Too small: expected number to be >=1" — true, unreadable, and not the
+// sentence the author was shown while typing. So the numeric bounds here are deliberately
+// generous: they stop an absurd payload, and the content rules own every message an author
+// reads. Where a limit below looks loose, that is why.
+
+/** The editor sends `new-…` for items just added; the server mints the real id. */
+const draftId = z.string().trim().min(1).max(64);
+
+export const moduleDetailsSchema = z.object({
+  // `moduleDetailProblems` states the real limits (a title under 120 characters, 1–600
+  // minutes) in the words the editor shows. These ceilings exist only so a megabyte of text
+  // never reaches the database.
+  title: z.string().trim().max(4000),
+  description: z.string().trim().max(20_000),
+  category: z.string().trim().max(2000),
+  learningObjectives: z.array(z.string().trim().max(2000)).max(50).default([]),
+  // Defaulted rather than required: a new module has no thumbnail until someone picks one,
+  // and the service substitutes the placeholder.
+  thumbnailUrl: z.string().trim().max(2000).default(""),
+  estimatedMinutes: z.coerce.number().finite(),
+});
+
+export const videoSchema = z.object({
+  sourceUrl: z.string().trim().min(1, "Add the scenario video.").max(2000),
+  // The browser reports duration as a float; the column is an integer.
+  durationSec: z.coerce.number().min(0, "Load the video preview so its length is known.").max(86_400),
+  posterUrl: optionalText(2000),
+  captionsUrl: optionalText(2000),
+});
+
+const checkpointOptionSchema = z.object({
+  id: draftId,
+  label: z.string().trim().max(300),
+  rationale: optionalText(2000),
+});
+
+export const checkpointsSchema = z.object({
+  checkpoints: z
+    .array(
+      z.object({
+        id: draftId,
+        timestampSec: z.coerce.number().min(0).max(86_400),
+        prompt: z.string().trim().max(1000),
+        generalRationale: optionalText(2000),
+        // Bounds here are a denial-of-service guard, not the authoring rule: `MIN_OPTIONS`
+        // and `MAX_OPTIONS` in lib/content.ts give the author the real message.
+        options: z.array(checkpointOptionSchema).max(20),
+      }),
+    )
+    .max(50),
+});
+
+const answerOptionSchema = z.object({
+  id: draftId,
+  label: z.string().trim().max(300),
+  isCorrect: z.boolean().default(false),
+});
+
+export const assessmentSchema = z.object({
+  // Bounds and whole-numberness are `assessmentProblems`' to state: "Pass mark must be a whole
+  // number from 1 to 100." and "Attempts must be at least 1 (or unlimited)."
+  passPercent: z.coerce.number().finite(),
+  // `null` means unlimited retries (D6) and must survive JSON as itself, so it is nullable
+  // rather than optional — an absent key and an explicit null mean different things here.
+  maxAttempts: z.coerce.number().finite().nullable().default(null),
+  questions: z
+    .array(
+      z.object({
+        id: draftId,
+        text: z.string().trim().max(1000),
+        feedback: optionalText(2000),
+        options: z.array(answerOptionSchema).max(20),
+      }),
+    )
+    .max(100),
+});
+
+export const moduleStatusSchema = z.object({
+  status: z.enum(["DRAFT", "ACTIVE", "DISABLED"], {
+    message: "Choose draft, published or disabled.",
+  }),
+});
+
+export const assignSchema = z.object({
+  userIds: z.array(z.string().trim().min(1)).min(1, "Choose at least one learner.").max(500),
+  moduleIds: z.array(z.string().trim().min(1)).min(1, "Choose at least one module.").max(100),
+});
+
+// ── The scenario player (B4.4) ────────────────────────────
+
+/** Which option the learner chose. Whether it belongs to the decision point is the service's. */
+export const checkpointAnswerSchema = z.object({
+  optionId: z.string().trim().min(1, "Choose an answer."),
+});
+
+/**
+ * Where the learner is in the video (B4.5).
+ *
+ * Deliberately permissive: a position past the end, or a `furthestSec` behind what the server
+ * already knows, is not a malformed request — it is a claim the service will quietly correct.
+ * Rejecting it would turn an ordinary rounding difference into an error on an endpoint the
+ * player calls every few seconds.
+ */
+export const progressUpdateSchema = z.object({
+  positionSec: z.coerce.number().finite(),
+  furthestSec: z.coerce.number().finite(),
+  videoCompleted: z.boolean().optional(),
+});
+
+/**
+ * A knowledge-check attempt (B4.6): questionId → chosen optionId, and nothing else.
+ *
+ * Notably absent: the score and whether it passed. Those are computed on the server, so there
+ * is no field here for a client to assert them in.
+ */
+export const attemptSchema = z.object({
+  answers: z.record(z.string().trim().min(1), z.string().trim().min(1)),
+});
+
+/**
+ * The activity feed's query string (B4.8).
+ *
+ * `type` is checked against the known events rather than passed through: an unknown value
+ * should be a 422 saying so, not a filter that quietly matches nothing and looks like a feed
+ * with no activity in it.
+ */
+export const activityFilterSchema = z.object({
+  facilityId: z.string().trim().min(1).optional(),
+  // Taken from the database's own enum, not retyped: the first version of this schema listed
+  // the types from memory and invented three that do not exist. One list, in one place, and a
+  // filter value is then guaranteed to be a legal column value too.
+  type: z.enum(activityTypeEnum.enumValues, { message: "That isn't an activity type." }).optional(),
+  limit: z.coerce.number().int().positive().max(200).optional(),
 });

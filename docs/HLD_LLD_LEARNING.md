@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and two modules of the **Backend API** box — authentication (B2, §5.17) and accounts & facilities (B3, §5.18). Still **📐 Planned**: content, assignments and the learner's own views (B4), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) and the platform view (B4.8, §5.24). **B4 is complete** — next is video delivery (B5), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, and accounts & facilities (B3): see §5.18. Content, assignments and the learner's own endpoints (B4) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, and the platform view (B4.8): see §5.24. B4 is complete; video delivery (B5) is next.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -974,6 +974,407 @@ uniqueness rule wider than the caller's visibility can only be enforced by the c
 
 ---
 
+
+### 5.19 Authoring content, and giving it out (B4.1–B4.3) 🛠 Built
+
+Seven endpoints. Two ideas in them are worth more than the CRUD.
+
+**1. One rule, one place, one wording.** The authoring rules — decision points at least two
+seconds apart, between two and six options, exactly one correct answer, a pass mark from 1 to
+100 — live in `src/lib/content.ts`, which the *editor* imports for instant feedback and the
+*server* imports to enforce. Not two implementations that agree today.
+
+This nearly came apart in a way worth remembering. The request schema was written first, and
+it carried `passPercent: min(1).max(100)`. That reads like input validation. It is actually
+**the rule, written a second time**, and because validation runs first it won:
+
+```
+author types 0  →  editor says  "Pass mark must be a whole number from 1 to 100."
+author sends 0  →  server says  "Too small: expected number to be >=1"
+```
+
+Both true; only one is a sentence. The fix was to make the schema's numeric bounds deliberately
+loose — generous enough to stop a megabyte of text, too loose to ever answer first — so the
+content rules keep their voice. **Validation is for shape; rules belong with the rule.** Ask of
+any limit in a schema: if the product changed its mind about this number, how many files
+would I edit? More than one is a bug waiting.
+
+**2. Deleting content a learner has answered.** The editor can remove a question. A learner's
+attempt points at that question. Something has to refuse, and there are two honest layers:
+
+| Layer | What it does | What it is for |
+|---|---|---|
+| The service | Looks up what has been answered, refuses, and **names the item** | The author needs a sentence |
+| `ON DELETE RESTRICT` | Refuses the DELETE | The guarantee — including against the race |
+
+The pre-check cannot close the gap on its own: a learner can answer between the check and the
+delete. The constraint cannot explain itself: it arrives as error 23503. So both, each doing
+what it is good at. The shape recurs — B3's duplicate email was the same arrangement — so the
+error-reading helper now lives in `db/errors.ts` and is tested for *both* codes, because
+"that already exists" and "that is still in use" lead to different sentences and must never be
+confused for one another.
+
+**What the database learned.** B1 left the seven content tables with no row-level security,
+and the reasoning was sound as far as it went: content belongs to no facility, so there is no
+tenancy question to answer. B4 added policies anyway, for a different reason. Content is the
+only data every facility *shares*. One forgotten role check, in one route handler, and a
+single tenant could rewrite the training material every other facility sees. Tenancy was never
+the risk here; blast radius was, and that is the same thing BD5 was really about. Reads stay
+open — learners play modules, admins read titles — and writes require a Super Admin.
+
+**A testing lesson, cheaply bought.** The first check of those new policies set the caller's
+identity with `SET LOCAL` *outside a transaction*, where it does nothing. Postgres warned; the
+script printed "UPDATE 0" for the Facility Admin, which is exactly what a correct policy looks
+like. It was a pass for the wrong reason — nobody had an identity at all, so everything was
+refused. **A test that cannot fail is not evidence.** The second run asserted the identity
+first (`app.current_role_name()` came back `FACILITY_ADMIN`), and only then the refusal.
+
+**And one on reading your own test output.** The first full run was 57/62, and four of the five
+failures were wrong expectations in the script rather than faults in the code: a module that is
+a DRAFT can be perfectly complete — unpublished is not unfinished — and both of the sample
+module's decision points had been answered, not one. Checking the code against SQL written by
+hand settled it in a minute. **When a test fails, the test is a suspect too.**
+
+---
+
+
+### 5.20 The scenario player (B4.4) 🛠 Built
+
+Two endpoints: fetch everything needed to play a module, and record a decision. Small surface,
+three ideas worth keeping.
+
+**1. What you send is what you have published.** The mock hands the player every rationale
+along with the video, and the screen simply does not draw them until the learner answers. In a
+demo that is invisible. In a product it means the feedback for every decision is sitting in the
+browser's network tab before the learner has made one.
+
+```
+mock:    GET playback  →  video + checkpoints + options + rationales
+                          (screen hides the rationales until answered)
+
+server:  GET playback  →  video + checkpoints + options
+         POST response →  the answer, its rationale, the general rationale
+```
+
+The rule generalises well beyond this feature: **the browser is not a place to keep a secret,
+and "the UI does not show it" is not a protection.** A field in a response has been given away.
+
+Holding it back is done by naming the columns in the SELECT rather than taking the whole row.
+That is deliberate and it is fragile — the next person who needs one more field may reach for
+`select()` because it is shorter, and the feedback starts shipping again with nothing to show
+for it. So the tests read *the source of that query* and fail if either feedback column
+reappears in it. Testing source text is odd; it is also the only way to assert "this column is
+not in this query", because no amount of running the function with sample data would notice.
+
+**2. "First answer wins" is a concurrency rule.** It sounds like a product rule about honesty,
+and it is one, but the interesting part is what happens with two tabs:
+
+| | Pre-check only | The unique constraint |
+|---|---|---|
+| One tab | Correct | Correct |
+| Two tabs at once | **Both pass the check**; the second insert raises, and the learner sees an error for something that is not a problem | One wins, the other reads the winner's answer and reports it |
+
+So the insert is written to be *allowed to lose* — `ON CONFLICT DO NOTHING`, and if nothing came
+back, read the answer that got there first and return that one, feedback included. Verified
+with four simultaneous requests: one `alreadyAnswered: false`, four identical options named,
+one row in the table. Same shape as assigning training (§5.19), and the same lesson: **when the
+database can decide a race, let it, and write the code to accept losing.**
+
+**3. The one place 404 beats 403 for a role.** B3 settled that a role which cannot perform an
+operation at all should get 403, because it leaks nothing the caller did not already know.
+Playback is the exception: an administrator asking to play `mod-intake` gets **404**, the same
+answer a learner gets for a module they were never given.
+
+The test is always *what does the refusal reveal?* Refusing an admin the content list reveals
+nothing — they know their own role. Refusing playback of a **named** module would confirm that
+name exists, and the URL contains a guessable id. So the honest and the safe answer coincide:
+there is no playback of that module *for this caller*, which is what "not found" says.
+
+---
+
+
+### 5.21 Trusting the client, and not (B4.5) 🛠 Built
+
+One endpoint, `PUT /me/training/:moduleId/progress`, called every few seconds while a learner
+watches. Everything about it follows from a single sentence worth memorising:
+
+> **A request body is a claim, not a record.**
+
+It came from a browser the learner controls. They can edit it, replay it, or write it by hand.
+So the endpoint takes the claim, decides what is actually true, and returns *what it stored* —
+which may be less than what was asked for.
+
+| The client says | The server stores | Why |
+|---|---|---|
+| `furthestSec: 5` when 90 is on record | 90 | It is what stops seeking past unwatched content (D4). A guard that a request can lower guards nothing |
+| `positionSec: 99999` | the video's length | Past the end is a bug or a probe; the end is the honest value |
+| `positionSec: 120, furthestSec: 0` | furthest becomes 120 | You cannot be at 2:00 without having reached 2:00 |
+| `videoCompleted: true` at 0:10 | `false` | Checked against how far they actually got |
+
+**The third row is the interesting one.** The database insists that the resume point is never
+ahead of the furthest point reached. Two ways to satisfy that: pull the position *down* to the
+furthest point, or push the furthest point *up* to the position. They are both "valid", and one
+of them silently rewinds the learner's resume point by minutes. The constraint told me the two
+numbers were related; it could not tell me which way to resolve it. **A constraint says what
+must be true, never what to do about it** — that part is a product decision every time.
+
+**The fourth row needed a number.** "Near the end" cannot be the exact last second: a media
+element may fire `ended` a fraction early, HLS segments round, and the duration is stored as a
+whole number while the browser reports a float. It also cannot be generous enough to be
+meaningless. The answer is the last 2% *or* the last ten seconds, whichever is more generous —
+so a ten-minute scenario forgives twelve seconds and a one-minute clip forgives ten. It lives in
+`lib/learning.ts`, next to the other shared rules, so the player can grey out its own "finish"
+affordance by the same number instead of inventing a second definition of "the end".
+
+And a premature claim is **ignored, not rejected**. A 422 here would turn an honest early
+`ended` event into an error on an endpoint the player calls every few seconds. The response
+simply says `videoCompleted: false`, and the client can see its claim did not take.
+
+**A contradiction worth not papering over.** Two shared rules disagree about whether a module
+may exist without a knowledge check: `publishProblems` refuses to publish one, while
+`deriveStatus` has a branch completing exactly that. Both are honoured as written, so the only
+route to that branch is publishing *with* questions and deleting them afterwards — which leaves
+an ACTIVE module in breach of its own publish rules. Both are client-facing rules shared with
+the frontend, so picking one would be a scope change wearing a bug fix's clothes. It is written
+down as an open question (ROADMAP Q7) and the code handles both. **When two specifications
+conflict, the job is to surface it, not to quietly choose.**
+
+---
+
+
+### 5.22 Keeping an answer key (B4.6) 🛠 Built
+
+The knowledge check is the first thing in this API with something an ordinary, honest user has
+a reason to want: the answers. Worth being precise about what protecting it means.
+
+**"The screen does not show it" is not protection.** A field in a response has been published.
+Anyone can open the network tab; a script never opens the page at all. So the question is never
+"does the UI render it" but **"is it in the bytes that left the server".**
+
+#### Two queries over the same table
+
+The editor needs the key. The scorer needs the key. The learner must not have it — yet.
+
+| Query | Returns `isCorrect` | Who it serves |
+|---|---|---|
+| `content.findAssessment` | yes | the editor, and the scorer, both on the server |
+| `learning.listQuestionsForLearner` | **no** | the quiz screen |
+
+The guarantee is *not* "the key is unreachable". It is "**this** query does not fetch it". That
+is a much weaker-sounding promise, and it is the honest one — so it is written down as a test
+that reads the function's own source and fails if `isCorrect` appears in it. The comment above
+the query says why, because the next person to add "just one more column" will read that
+comment and not the test.
+
+#### Scoring, and why the body has no score field
+
+The client sends which option was chosen for each question. It does **not** send a score, and
+not because the frontend is distrusted: the frontend runs on the learner's machine, so anything
+it computes is a claim. The schema simply has no field to put one in. A submission with
+`scorePercent: 100` attached to five wrong answers is accepted — and scored 0.
+
+One subtler check: every answer must be one of **its own question's** options. Another
+question's option id is a real row, so the foreign key would accept it happily and the attempt
+would be graded against nonsense. **A foreign key proves a row exists, never that it belongs
+where you are putting it.**
+
+#### The attempt limit needed a lock
+
+Everything else here is enforced by a constraint or a projection. The attempt limit cannot be:
+attempts are *meant* to accumulate, so there is nothing for a unique index to forbid. Two
+browser tabs submitting together both count the attempts so far, both find one remaining, and
+both insert — and the limit has quietly become two.
+
+The fix is to make the two submissions take turns. The learner's progress row is read
+`FOR UPDATE` at the start of the transaction, so the second one waits until the first has
+committed and then counts a true number. It works as a mutex because **everyone who can reach
+the knowledge check necessarily has that row** — getting there requires finishing the video,
+which writes it. Four simultaneous submissions against a one-attempt check: one accepted,
+three told their attempts are used up.
+
+> `SELECT … FOR UPDATE` is the tool for a rule you can only enforce by *counting*, where a
+> unique constraint is the tool for a rule you can enforce by *forbidding*. Reach for the
+> constraint first; it needs no lock and cannot be forgotten.
+
+#### What the learner learns, and when
+
+The key appears only when it can no longer help: the learner passed, or has no attempt left to
+use it on. But a failed attempt still says *which questions* were wrong — and with the default
+of unlimited retries, that turns passing into elimination: answer anything, see what was marked
+wrong, flip it, resubmit. The flag is part of the frontend's results screen, so removing it is
+a product decision rather than a fix, and it is written up as an open question (Q8) next to the
+retry-limit question it depends on. **Worth noticing that a feature can be perfectly
+implemented and still defeat the thing it was built to measure.**
+
+---
+
+
+### 5.23 One builder, three readers (B4.7) 🛠 Built
+
+Six endpoints went in at once, and the interesting thing about them is how little code they are.
+
+#### The shape that made it small
+
+Look at the view types the frontend agreed to months earlier:
+
+```
+MyTrainingItem            the learner's training card
+MyTrainingDetail  = Item  + their decision-point answers
+LearnerReport     = { learner, items: MyTrainingDetail[] }
+```
+
+The admin's report **is** the learner's view, read by somebody else. So there is one builder and
+three callers, not three implementations. That is worth insisting on, because the alternative
+fails in a particular, horrible way: an admin report and a learner's own screen that disagree.
+Nobody can debug "the dashboard says I finished it and my screen says I haven't" — there is no
+single wrong number to find, only two code paths that drifted.
+
+The same reasoning one level up. The facility summary counts its assignment statuses **from the
+rows the assignments table returns**, not from its own `GROUP BY`:
+
+> A dashboard reading "14 completed" above a table in which thirteen rows read COMPLETED is a
+> bug report nobody can act on. Two numbers that must agree should come from one list.
+
+It costs one query the table needed anyway.
+
+#### Derived, not stored
+
+`learner_progress.status` exists, and every one of these endpoints ignores it, recomputing with
+`deriveStatus`. The stored value is *the player's* account of things; the derived one also knows
+that a knowledge check was passed, or that a module's questions were removed since. Running the
+shared function everywhere is why the learner's card and the admin's table cannot disagree.
+
+#### Withholding, when you cannot do it by not fetching
+
+B4.6 kept the answer key out of a response by not selecting the column. That trick does not work
+here. One query must return a rationale for an answered decision and withhold it for an
+unanswered one, **in the same result set**, so the choice cannot be made by naming columns.
+
+The weak version is to fetch everything and strip it in a `map` afterwards. The stronger one is
+to push the condition into SQL:
+
+```sql
+CASE WHEN r.id IS NOT NULL THEN c.general_rationale END
+```
+
+… over a `LEFT JOIN` on the learner's own response. A rationale the learner has not earned is
+then never read out of the table at all — rather than fetched and dropped by a line someone
+could delete without a single test turning red.
+
+**Why "answered" and not "finished".** It would seem natural to release everything once a module
+is COMPLETED. It is wrong: a module can be rewatched, and an unanswered decision can still be
+answered for the first time (B4.4 — the first answer wins). Finishing the module does not make
+the untouched rationales safe; being answered is the only thing that does.
+
+#### 403 or 404, and why it is not one rule
+
+B4.4 answers **404** to an administrator asking for a learner's playback, because the path names
+a module and a 403 would confirm that module exists. It is tempting to make that the rule
+everywhere. It should not be:
+
+| Request | Answer | Because |
+|---|---|---|
+| `GET /me/training/:moduleId` | 404 | the path **names** something; 403 would confirm it |
+| `GET /me/training` | 403 | names nothing — there is no existence to hide |
+
+Answering 404 for the collection would tell a Facility Admin that their own training list does
+not exist, which is simply untrue. **The 404-not-403 rule is about hiding *which records exist*,
+so it applies exactly where a record is named** — and nowhere else.
+
+#### Two mistakes worth recording
+
+The suite caught `getLearnerReport` with no `requireAdmin` at all: a learner could read their own
+record through an administrator's endpoint. Harmless today, since the data was their own — and
+precisely why it had to be fixed before the report grows. **A role check belongs at the endpoint
+whether or not today's data would leak.**
+
+And `assigned_by` instead of `assigned_by_id`: a column name written from memory into a hand-made
+sub-select, where the type checker cannot see it. Every hand-written SQL string is a place where
+the compiler stops helping.
+
+---
+
+
+### 5.24 Two definitions of one word (B4.8) 🛠 Built
+
+Three endpoints — an overview, a feed, a list of demo requests. The code was short. Reading
+the code already there was the work.
+
+#### The bug that review cannot see
+
+A platform total should be the sum of its facilities, so building `/admin/summary` meant reading
+how a facility counts its completed assignments. Two answers were already in the codebase:
+
+| Written in | Counts a completion as |
+|---|---|
+| `listFacilityRows` (B3) | `learner_progress.status = 'COMPLETED'` |
+| `deriveStatus` / B4.7 | video watched **and** (check passed **or** no check) |
+
+Both are reasonable. Both pass their tests. They give the same answer almost always — which is
+exactly why the first one survived review, and why the disagreement would have been found by a
+client rather than by us. They part company precisely when something interesting happens:
+
+- a module's questions are removed, so someone who finished the video is now complete while the
+  stored row still says IN_PROGRESS (reachable — see ROADMAP Q7);
+- questions are added to a module somebody already completed.
+
+Then a Super Admin's facility list disagrees with the Facility Admin's own dashboard, and
+**neither screen is wrong by its own definition**. There is no bug to find in either query.
+
+> **A rule expressed twice is a rule that is true at most once.** The second copy does not
+> announce itself as a copy; it looks like an ordinary `WHERE` clause.
+
+The fix is one piece of SQL in `server/db/completion.ts`, used by both. Note what it is *not*:
+it is not "always derive in TypeScript". A dashboard that needs one number should not fetch
+every assignment to count them in JavaScript. The rule has to exist in SQL as well — the goal
+is one SQL copy, not none.
+
+**The mock had it right.** Its `facilityRow` derives, like everything else it does. So B3's
+version was a deviation, not a decision — which is the argument for the contract suite in B8.1:
+the mock's tests run against the real API and this would have failed on day one.
+
+#### Proving a fix that only shows under stress
+
+"Both dashboards now agree" is unfalsifiable on a fresh seed, where stored and derived agree by
+construction. So the suite *creates* the disagreement: it marks a learner's video complete,
+empties that module's knowledge check, and then reads everything. The stored column says 2; every
+derived count says 3; the platform total, the facility row and the learner's own card all still
+say the same thing as each other. **A test for a consistency fix has to manufacture the
+inconsistency, or it is testing nothing.**
+
+#### A list written from memory, again
+
+`activityFilterSchema` first listed the fourteen event types by hand — and invented three.
+`FACILITY_UPDATED`, `USER_UPDATED` and `USER_STATUS_CHANGED` do not exist; the real names are
+`FACILITY_DEACTIVATED`, `USER_DEACTIVATED` and friends. It typechecked perfectly, because a
+plausible list of string literals is indistinguishable from a correct one.
+
+It now reads `activityTypeEnum.enumValues` — the database's own enum. Two things follow for free:
+a filter value is guaranteed to be a legal column value, and adding an event type cannot leave
+the filter behind. The same shape of mistake as `assigned_by` in B4.7, one section earlier:
+**wherever the type checker stops watching, write down where the truth lives instead.**
+
+#### Checking a policy as the right role
+
+The leads table holds personal data with no facility to scope it to, so it is Super Admin only
+in two places: this endpoint's role check, and the policy from migration 0001.
+
+The first attempt to verify the policy connected as `continuum`, which **owns** the table and is
+therefore exempt from row-level security (the schema uses ENABLE, not FORCE). It saw every row,
+which reads like a broken policy. The honest check connects as `continuum_app`:
+
+| Identity set | Leads visible |
+|---|---|
+| Facility Admin | 0 |
+| Super Admin | 1 |
+| none at all | 0 |
+
+This is the mirror of B4.1's mistake, where a check that set no identity at all looked like a
+policy that worked. **Both directions of that error produce a confident, wrong answer** — so a
+policy check is only worth running when it first proves it is being run as somebody.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1240,6 +1641,31 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 129 | 2026-12-17 | LLD | A **uniqueness rule wider than the caller's visibility** is enforced by the constraint, not by a lookup | A Facility Admin cannot see an account in another facility, so "is this email free?" is answered — truthfully from where they stand — yes. Only the platform-wide unique index sees everything. So the insert is attempted and its violation translated; the friendly pre-check stays as an optimisation, not as the guarantee | Query first and trust it (wrong across tenants); widen the read policy so the check can see every account (leaks who exists elsewhere) |
 | 130 | 2026-12-17 | LLD | Activity messages are **composed at write time and stored as text** | The feed must stay readable after the people and facilities it mentions are renamed or gone — which is also why both foreign keys are ON DELETE SET NULL. Rendering from ids later would quietly rewrite history | Store ids and render on read (yesterday's events change when someone is renamed) |
 | 131 | 2026-12-17 | LLD | Reactivating an account with **no password returns it to INVITED**, not ACTIVE | An ACTIVE account with no password hash can never sign in. It would look like a fault to the administrator and to the person, rather than an invitation nobody has accepted | Always ACTIVE (a broken-looking account); refuse reactivation until they accept (an admin cannot undo their own mistake) |
+| 132 | 2026-12-17 | LLD | The **content tables get row-level security after all** — reads open, writes Super Admin only | B1.3 left them open because content belongs to no facility, which answered the tenancy question. It did not answer the blast-radius one: content is the only data every facility shares, so one forgotten role check in one handler would let a single tenant rewrite every facility's training material. Reads must stay open — learners play modules, admins read titles — and *which* module a learner may see is an assignment question, which has no row-level answer when the honest one is "it is everybody's" | Leave content to the application layer (one lock where everything else has two); restrict reads by assignment in a policy (breaks every admin screen, and says nothing true about platform-wide data) |
+| 133 | 2026-12-17 | LLD | **Request schemas check shape; `lib/content.ts` owns the limits and their wording** | A bound in a schema is the rule written twice, and validation runs first, so the schema's wording wins. `passPercent: min(1).max(100)` answered a pass mark of 0 with "Too small: expected number to be >=1" while the editor had been saying "Pass mark must be a whole number from 1 to 100." The schema's numbers are now loose enough never to answer first | Duplicate the bounds and keep the messages in step by hand (they drift silently); drop the schema bounds entirely (a megabyte of text reaches the database) |
+| 134 | 2026-12-17 | LLD | Answered content is protected **twice**: the service names the item, `ON DELETE RESTRICT` guarantees it | Neither layer can do the job alone. The pre-check cannot close the race between checking and deleting; the constraint cannot explain itself, arriving as error 23503. Same arrangement as B3's duplicate email, so the error-reading helper is now shared and tested for both codes | Pre-check only (a race leaves a 500 and an orphaned answer); constraint only (the author is told nothing useful) |
+| 135 | 2026-12-17 | LLD | `assignTraining` is **idempotent through the unique constraint**, not through its own lookup | Two admins assigning the same module at the same moment both pass a pre-check; only `onConflictDoNothing` decides. The count returned is therefore what was actually created, and a pair lost to the race reads as "skipped" — which, from the admin's point of view, is exactly what happened | Pre-check and insert (double-assigns under concurrency); let the constraint raise and translate (an error for something that is not a problem) |
+| 136 | 2026-12-17 | LLD | An assignment carries the **learner's** facility, never the caller's | A Super Admin may assign across facilities, so the caller's facility is sometimes none and sometimes the wrong one. The composite foreign key `(user_id, facility_id) → users(id, facility_id)` would refuse any other answer anyway, which is the point of having it | Use the caller's facility (wrong for a Super Admin); derive it in a trigger (hides a simple fact in a hard-to-find place) |
+| 137 | 2026-12-17 | HLD | One `POST /admin/modules/:id/status` for all three states, not `/publish` and `/disable` | The rules are about the *transition*, and they are not symmetrical — publishing demands a complete module, returning to draft is refused once anyone has been assigned it, disabling is always allowed. Three endpoints would scatter one decision table across three files | A verb endpoint each (duplicated guards); PATCH on the module itself (status would travel with unrelated edits) |
+| 138 | 2026-12-17 | HLD | The playback bundle **omits all feedback**; rationales arrive with the answer | The mock sends them up front and lets the screen hide them, which publishes every rationale to the browser before a learner has decided anything. A field in a response has been given away whether or not the UI draws it. Implemented by naming columns in the SELECT, with tests that read that query's source, since no run against sample data would notice the columns coming back | Send everything and hide it in the UI (the mock's approach — feedback is in the network tab); a separate "reveal" endpoint per checkpoint (an extra round trip at the exact moment the learner is waiting) |
+| 139 | 2026-12-17 | LLD | "First answer wins" is enforced by `ON CONFLICT DO NOTHING` on `(user_id, checkpoint_id)`, and the insert is written to **accept losing** | Two tabs both pass any pre-check the application could make. With only a pre-check the second insert raises and the learner is shown an error for something that is not a problem; letting the constraint decide means the loser simply reads the winning answer and returns it with `alreadyAnswered: true`. Verified with four simultaneous requests | Pre-check then insert (an error under concurrency); catch the unique violation and re-read (works, but makes the normal path go through an exception) |
+| 140 | 2026-12-17 | HLD | Playback answers **404 to an administrator**, not 403 — the deliberate exception to №127 | The question is what the refusal reveals. A 403 on the content list tells an admin nothing they did not know about their own role; a 403 on playback of a *named* module would confirm that module exists, and the id is in the URL. Here the safe answer and the true one agree: there is no playback of it for this caller | 403 for consistency with №127 (turns the player URL into a way to enumerate content); 403 for admins and 404 for learners (two rules for one endpoint, and the difference itself is informative) |
+| 141 | 2026-12-17 | LLD | A learner with no progress row gets a **synthesised** NOT_STARTED; opening the player writes nothing | A GET that writes is a GET that cannot be retried, cached or safely prefetched, and "has this learner started?" should mean they pressed play, not that a page loaded. The row appears on the first real progress save (B4.5) | Create the row on first playback (a read with a side effect, and every assigned learner counts as started); return no progress and let the client default (every client then reimplements the same shape) |
+| 142 | 2026-12-17 | LLD | When position and furthest-point disagree, **raise the furthest point** rather than lowering the position | The database requires `last_position <= furthest`; it does not say which number to move. Lowering the position silently rewinds the learner's resume point by minutes, while raising the furthest point states something already true — they were at that moment of the video | Clamp the position down (loses their place); reject the request (an ordinary rounding difference becomes an error on an endpoint called every few seconds) |
+| 143 | 2026-12-17 | HLD | `videoCompleted` is accepted only within the last 2% or ten seconds of the video, whichever is more generous, and a premature claim is **ignored rather than rejected** | The flag arrives in a request body, so it is a claim: anyone can post it ten seconds in. It cannot demand the exact last second either — `ended` can fire early, HLS rounds, and the duration is a whole number against the browser's float. Two bounds because the right tolerance for a ten-minute scenario is proportional and for a one-minute clip is absolute. Ignoring rather than refusing keeps an honest early `ended` from becoming an error | Trust the flag (the mock — completion becomes self-service); demand the exact end (honest players get stuck one second short); 422 on a premature claim (noisy, and the client cannot do anything about it) |
+| 144 | 2026-12-17 | LLD | `completedAt` is kept from the **first** completion; rewatching does not refresh it, and never un-completes a module | A date in a report should say when the learner finished, not when they last opened it. The database makes COMPLETED and `completedAt` the same state, so this is also what keeps the pair honest | Refresh on every save while complete (the report drifts); clear it on rewatch (a finished module becomes unfinished because somebody looked at it again) |
+| 145 | 2026-12-17 | LLD | MODULE_STARTED and MODULE_COMPLETED are written **on the transition only**, inside the save's own transaction | The endpoint is called every few seconds; an event per save would bury the feed. Writing them in the same transaction is what stops a feed that claims a completion the data does not record. Also fixes the mock, which logged completion only when a knowledge check was passed, so modules without one finished in silence | Log every save and filter when reading (the feed becomes a log); log afterwards in its own transaction (an event can outlive a rolled-back save) |
+| 146 | 2026-12-17 | HLD | The learner's view of a knowledge check is a **separate query** that does not select `isCorrect` or `feedback`, guarded by a test that reads the query's own source | The editor and the scorer legitimately need the key, so it cannot simply be unreadable. Two queries over one table is the smallest arrangement where the learner-facing one can be inspected and pinned. Pinning it by source text is crude but catches the actual failure — somebody adding a column to an existing projection | One query plus a strip-the-fields step (the key is fetched and one forgotten response leaks it); column-level RLS for learners (defeated by the scorer needing the key in the same transaction); trusting review (this is the one query where review is the only barrier) |
+| 147 | 2026-12-17 | LLD | The attempt body has no score or pass field, and an answer must be one of **its own question's** options | A score computed on the learner's machine is a claim. Omitting the field is better than validating it, because there is then nothing to argue about. The per-question check matters because a foreign key proves the option row exists, not that it belongs to the question it was submitted for | Accept and verify a client score (invites the argument); trust the foreign key alone (an attempt graded against another question's options) |
+| 148 | 2026-12-17 | LLD | The attempt limit is enforced by taking the learner's progress row `FOR UPDATE` for the transaction | Attempts accumulate by design, so no unique constraint can count them; two tabs would each see one attempt left. The progress row works as a per-learner, per-module mutex because reaching the knowledge check requires finishing the video, which writes it | A unique index (nothing to make unique); counting without a lock (the race is the whole problem); serialisable isolation (a retry loop on every submission for one rule); an advisory lock (the same effect, with a key to invent and no row to point at) |
+| 149 | 2026-12-17 | HLD | Correct answers and explanations are released only on a pass or when no attempt remains — but which *questions* were wrong is reported either way | Feedback is useless after the fact and dangerous before it. Revealing the key when no retry remains costs nothing and is where the learning happens. The per-question flag is part of the frontend's results screen; with unlimited retries it also makes passing an exercise in elimination, which is a product decision rather than a bug — ROADMAP Q8 | Reveal everything on every attempt (a two-attempt pass for anyone); reveal nothing until a pass (a learner who runs out never finds out what was right); silently drop the per-question flag (breaks the agreed results screen) |
+| 150 | 2026-12-17 | HLD | The admin's learner report is built by the **same function** as the learner's own view, and the facility summary counts from the **same rows** as its assignments table | Two numbers that must agree should come from one list. The failure mode of duplicating them is a report that contradicts the learner's screen, with no single wrong value to find — only two paths that drifted | Separate optimised queries per screen (faster, and they diverge the first time a rule changes); a materialised summary table (a cache to invalidate, for a page nobody loads often) |
+| 151 | 2026-12-17 | LLD | A rationale is released per decision point, only when that decision has been **answered**, and the condition is a SQL `CASE` over the left-joined response | One result set must both reveal and withhold, so columns cannot decide it. Putting the condition in SQL means an unearned rationale is never read from the table, rather than fetched and dropped by a `map` an edit could remove silently. "Answered" rather than "module finished", because a rewatch can still answer an untouched decision for the first time | Strip after fetching (one deleted line leaks everything, and no test fails); release on completion (a rewatch would walk into spoiled decisions); never release (the review screen loses its point) |
+| 152 | 2026-12-17 | HLD | 404 for a request that **names** a record the caller may not see; 403 for a collection | The 404-not-403 rule exists to stop the API confirming which records exist. A collection names nothing, so there is nothing to confirm, and answering 404 would tell a Facility Admin their own training list does not exist | 404 everywhere (simpler to state, and it lies); 403 everywhere (turns every named module into an existence oracle) |
+| 153 | 2026-12-17 | LLD | Progress status is **recomputed on every read** rather than trusted from `learner_progress.status` | The stored value is the player's account of things; it does not know that a knowledge check was passed, or that a module's questions were removed since. Deriving it with the shared function is what makes the learner's card and the admin's table agree by construction | Trust the stored column (two screens disagree the moment anything else changes a module); recompute and write back on read (a GET that writes, and a race between two readers) |
+| 154 | 2026-12-17 | HLD | "Is this assignment complete?" has **one** SQL definition (`server/db/completion.ts`), shared by the facility rows and the platform summary | It was written twice — B3 read the stored status column, B4.7 derives it — and the two agree until a module's questions change, at which point two dashboards disagree with no query being wrong. Counts must exist in SQL (a number should not cost every row), so the goal is one SQL copy rather than none | Derive everywhere in TypeScript (fetches every assignment to produce one number); keep the stored column authoritative and backfill it on every content change (a migration-shaped job triggered by an edit, and still wrong between the two writes) |
+| 155 | 2026-12-17 | LLD | The activity filter's types come from `activityTypeEnum.enumValues`, not a hand-written list | The hand-written version invented three types that do not exist and typechecked perfectly, because a plausible list of literals looks exactly like a correct one. Deriving from the database's enum also guarantees a filter value is a legal column value, and means a new event type cannot leave the filter behind | Retype the union in Zod (what was tried — silently wrong); accept any string and filter loosely (an unknown type returns an empty feed that looks like a quiet platform) |
+| 156 | 2026-12-17 | LLD | Leads are restricted by **both** an endpoint role check and the RLS policy, and the policy is verified as `continuum_app` rather than the owning role | Personal data with no facility to scope it to deserves the second lock. Checking the policy as the table's owner is worthless, since the owner is exempt (ENABLE, not FORCE) — it sees every row and looks like a failure, the mirror of a check that sets no identity and looks like a success | Role check only (one deleted line exposes the table); policy only (an empty list instead of a clear 403) |
 
 ---
 
@@ -1247,6 +1673,17 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A rule expressed twice is a rule that is true at most once.** "Completed" was defined in SQL by B3 and in TypeScript by B4.7. Neither was wrong; they simply agreed on every row anybody had looked at. The copy does not announce itself — it looks like an ordinary `WHERE` clause, and the disagreement surfaces only once real content changes, in front of a client, as two screens that contradict each other with no bug to find in either. **When adding a number to a dashboard, go and read how the number below it is counted.** |
+| 2026-12-17 | **A test for a consistency fix must manufacture the inconsistency.** "Both dashboards agree" is true on a fresh seed whatever the code does, so asserting it proves nothing. The check has to build the state where the old code would have been wrong — here, emptying a knowledge check so the stored status falls behind the derived one — and only then compare. The same applies to any fix for something that happens rarely: if the test passes against the broken version, it is not a test of the fix. |
+| 2026-12-17 | **A role check belongs at the endpoint whether or not today's data would leak.** `getLearnerReport` shipped its first run with no admin check: a learner could read their own record through an administrator's endpoint. Nothing leaked — the record was theirs — so it would have been easy to argue it did not matter. It matters because the reasoning "this is safe" was about *the data the endpoint happens to return today*, and that changes. The guard encodes who the endpoint is **for**, which is a stabler fact than what it currently contains. |
+| 2026-12-17 | **A rule derived from one case is not yet a rule.** 404-instead-of-403 was decided for playback, where the path names a module. Applied blindly to a collection it would have told an administrator that their own training list does not exist. The rule is not "always 404" but "do not confirm which records exist" — and only a request that *names* a record can confirm anything. **When reusing a decision, carry its reason across, not its outcome.** |
+| 2026-12-17 | **A unique constraint forbids; a lock counts.** Most rules in this API are enforced by something the database refuses outright — one response per checkpoint, one email per user. The attempt limit looked the same and is not: attempts are *meant* to pile up, so there is nothing to forbid, and "at most three" can only be checked by counting what is already there. A count without a lock is a race by construction, however careful the code around it looks. **Ask of every rule: can the database refuse this, or must something count it? Only the second kind needs `FOR UPDATE`** — and the first kind should never be given one. |
+| 2026-12-17 | **"The UI does not show it" is not a security property.** The answer key is kept from learners by a query that does not select it, not by a screen that does not render it — because a field in a response has already left the building, whatever the page does with it. The useful habit is to stop asking what the interface displays and ask what is in the bytes. It also changes what a test can check: rendering is hard to pin down, while "this query does not name that column" is a string you can assert. |
+| 2026-12-17 | **A constraint tells you two numbers are related, never which one to move.** `learner_progress` requires the resume point to be at or behind the furthest point reached. A client that reports `position: 120, furthest: 0` violates it, and there are two valid repairs: pull the position back to 0, or push the furthest point up to 120. Both satisfy the database; one of them silently rewinds the learner by two minutes. The constraint is silent on which is right, because that is a question about *what the data means* — and here the meaning settles it, since being at 2:00 is itself proof of having reached 2:00. **Treat a check constraint as a question to answer, not an answer.** |
+| 2026-12-17 | **`grep` is not a scope test.** Checking that one learner's playback bundle does not contain another's answers, the obvious assertion was that the body must not contain `cp-intake-1-opt-b`. It failed — and the code was right. That id is in *every* learner's bundle, because it is one of the buttons the player has to draw; an option id and an answer are different things that happen to share a string. A substring search over JSON cannot tell a field's *identity* from its *value*, which is precisely what scoping is about. The replacement parses the response and asks the real question: does every row in `responses` belong to the caller? **When asserting about structure, parse the structure** — and a passing substring check is no better than a failing one, since the id would be present either way. |
+| 2026-12-17 | **A test that cannot fail is not evidence.** Checking the new content policies, the first script set the caller's identity with `SET LOCAL` outside a transaction, where it silently does nothing. Postgres warned, the Facility Admin's UPDATE reported `UPDATE 0`, and that is precisely what a working policy looks like — so it read as a pass. Nobody had an identity at all; *everything* was refused, including the Super Admin's write, which should have been the tell. The rewrite asserts the identity first (`app.current_role_name()` → `FACILITY_ADMIN`) and only then the refusal. **Before believing a negative result, prove the positive one in the same breath:** show the thing is allowed for someone, or the refusal means nothing. |
+| 2026-12-17 | **When a test fails, the test is a suspect too.** The first end-to-end run came back 57/62, and four of the five failures were my own wrong expectations: the sample draft module is complete and merely unpublished (a DRAFT is not an incomplete module), and both of the sample module's decision points had been answered, not one. Only the fifth was real. Ten minutes of hand-written SQL separated them. The temptation after a red run is to start changing code; the cheaper first move is to ask what the right answer actually is — **fixing code to satisfy a wrong assertion is how a correct system is broken.** |
+| 2026-12-17 | **A limit in a validator may be a rule in disguise.** `passPercent: min(1).max(100)` looked like input hygiene and was in fact the product rule, already written in `lib/content.ts` and already shown to the author by the editor. Because validation runs first, the schema's phrasing won and the author got "Too small: expected number to be >=1". The question that catches this: *if the product changed its mind about this number, how many files would I edit?* More than one means the rule has been copied, and copies drift in silence. |
 | 2026-12-17 | **Five plausible zeros.** Every correlated sub-select in the new repository returned 0 — no admins, no learners, no assignments — and the SQL was valid, so nothing complained. Inside a Drizzle `sql` template a column renders **unqualified**, so `${users.facilityId} = ${facilities.id}` compiled to `WHERE "facility_id" = "id"` and Postgres resolved both names against the subquery's own table: every row compared a facility id to that table's primary key. The fix is three characters per site (`${users}.id`, plus an alias on the inner table); the finding came from computing the same counts in SQL written by hand and comparing. **A count of zero is a number, and a wrong number is the kind that passes review** — an empty list looks like an empty database. When a query aggregates, check it against a total you worked out another way, on data where the right answer is not zero. |
 | 2026-12-17 | **An error's type is part of its contract.** `parseOrThrow` threw a plain `Error` instead of a `ServiceError`, so from B2 onward every malformed field on every endpoint answered 500 NETWORK rather than 422 VALIDATION — the screens showed "Can't reach the server" with a Try again button that could never work, instead of the message beside the field. Three rounds of tests missed it because they all send well-formed bodies and check the *rules*. **Test the bad input too, not only the forbidden one**: the unhappy path through the validator is as much a path as the unhappy path through the policy. |
 | 2026-12-17 | **A policy that permits an UPDATE still has to let it find the rows.** Issuing a fresh invite reported `UPDATE 0` while the UPDATE policy plainly allowed it: an UPDATE must locate its rows first, so the SELECT policies decide what its WHERE clause can match. The same closed SELECT made `INSERT … RETURNING` raise — and Drizzle emits RETURNING for every `.returning()`, which this codebase uses everywhere. Two different symptoms, one cause, and only one of them was loud. **When writing a policy per command, ask what each command has to read before it can write.** |

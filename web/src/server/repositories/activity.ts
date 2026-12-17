@@ -43,6 +43,8 @@ export async function actorName(tx: Tx, userId: string): Promise<string> {
 
 export interface ActivityFilter {
   facilityId?: string;
+  /** Events this person caused — how a learner reads their own activity (B4.7). */
+  actorId?: string;
   type?: ActivityType;
   limit?: number;
   before?: Date;
@@ -51,6 +53,7 @@ export interface ActivityFilter {
 export async function listEvents(tx: Tx, filter: ActivityFilter = {}): Promise<ActivityEvent[]> {
   const where = [
     filter.facilityId ? eq(activityEvents.facilityId, filter.facilityId) : undefined,
+    filter.actorId ? eq(activityEvents.actorId, filter.actorId) : undefined,
     filter.type ? eq(activityEvents.type, filter.type) : undefined,
     filter.before ? lte(activityEvents.createdAt, filter.before) : undefined,
   ].filter((c) => c !== undefined);

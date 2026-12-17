@@ -49,7 +49,7 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Built and verified: auth (B2), and accounts & facilities (B3)** — marked ✅ below, each
+**Built and verified: auth (B2), accounts & facilities (B3) and the whole training and learning API (B4) — content and publishing, assignments, the scenario player, progress, the knowledge check, the learner views, and the facility and platform reports** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
 
@@ -77,42 +77,42 @@ input rather than the message, suspect the error *type* on the server, not the n
 ### Learner (signed-in learner only, always "me")
 | Method | Suggested endpoint | Notes |
 |---|---|---|
-| `listMyTraining` | `GET /me/training` | Assigned **and ACTIVE or DISABLED** modules only; one row per module, a view model |
-| `getMyTraining` | `GET /me/training/:moduleId` | 404 if not assigned (not 403, so it doesn't reveal that the module exists) |
-| `getPlayback` | `GET /me/training/:moduleId/playback` | Video, checkpoints, saved position. *Improvement over the mock:* the mock sends option rationales up front (they're feedback, not a key — D5); the server can hold them back until the learner answers |
-| `submitCheckpointResponse` | `POST /me/checkpoints/:id/response` | **Idempotent:** the first answer wins and a repeat returns it. Returns the feedback for the chosen option |
-| `saveProgress` | `PUT /me/training/:moduleId/progress` | `furthestSec` only ever increases and is capped at the video length (the mock does this). *Add on the server:* accept `videoCompleted` only when `furthestSec` is near the end — the mock trusts the flag |
-| `getMyAssessment` | `GET /me/training/:moduleId/assessment` | **Never send the answer key.** Only after the video is completed, not yet passed, and attempts remain |
-| `submitAssessment` | `POST /me/training/:moduleId/assessment/attempts` | **Score on the server.** On a pass, mark the module COMPLETED. Reveal the correct answers only after a pass |
-| `listMyActivity` | `GET /me/activity` | |
+| ✅ `listMyTraining` | `GET /me/training` | One request for the whole list: each row carries status, progress, attempts and next step, so the dashboard needs no request per card. DISABLED modules stay (half-finished work should not vanish when a module is withdrawn); DRAFT is filtered, though B4.2 already makes that unreachable for an assigned module. **403, not 404,** for an administrator — a collection names nothing, so there is no existence to hide |
+| ✅ `getMyTraining` | `GET /me/training/:moduleId` | The list row plus the learner's decision-point answers. 404 if not assigned, administrators included. **Rationales come back only for decisions already answered** — withheld in SQL, not filtered afterwards. Being finished with a module does not release the rest: a rewatch can still answer an untouched decision for the first time |
+| ✅ `getPlayback` | `GET /me/training/:moduleId/playback` | Video, checkpoints, saved position. **Improvement made:** rationales are *not* sent up front — they arrive with the answer. 404 for anyone who is not an assigned learner, administrators included, since a 403 on a named module would confirm it exists. A learner with no progress row gets a synthesised NOT_STARTED; nothing is written until B4.5 |
+| ✅ `submitCheckpointResponse` | `POST /me/checkpoints/:id/response` | **Idempotent:** the first answer wins and a repeat returns it, marked `alreadyAnswered`, with the feedback for the option *first* chosen. Decided by the unique constraint rather than a pre-check, so two tabs cannot both be first. An option belonging to another decision point is 422 |
+| ✅ `saveProgress` | `PUT /me/training/:moduleId/progress` | `furthestSec` only ever increases, is capped at the video length, and is raised to the current position. **Added as asked:** `videoCompleted` is accepted only within the last 2% or ten seconds of the video, whichever is more generous — otherwise it is ignored, not rejected, and the response shows what was actually stored. Out-of-range positions are corrected rather than refused, since the player calls this every few seconds. Completion keeps its original timestamp when a learner rewatches |
+| ✅ `getMyAssessment` | `GET /me/training/:moduleId/assessment` | **The answer key is not in the response.** Not hidden — not selected: `listQuestionsForLearner` names its columns, and a test reads that function's source and fails if `isCorrect` or `feedback` appears. Per-question feedback is withheld too, since it explains the right answer. Gated on the video being finished, the check not already passed, and an attempt remaining; a learner who fails any of those gets 422 with the reason, and a non-learner or unassigned module gets 404 |
+| ✅ `submitAssessment` | `POST /me/training/:moduleId/assessment/attempts` | **Scored here.** The body is `{answers: {questionId: optionId}}` and nothing else — there is no score or pass field for a client to assert, and one sent anyway is ignored. Every question must be answered with one of *its own* options: another question's option id is a real row the foreign key would accept, so it is checked explicitly and refused. On a pass the module is marked COMPLETED in the same transaction. `correctLabel` and `feedback` appear only once they cannot help a retry — a pass, or no attempts left. The attempt limit holds under concurrent submissions (`FOR UPDATE` on the progress row), so two tabs cannot buy an extra attempt |
+| ✅ `listMyActivity` | `GET /me/activity` | Scoped by actor, not by facility: a learner has no business reading what their colleagues did. `?limit` is capped at 50 |
 
 ### Facility Admin (own facility; a Super Admin must name the facility)
 | Method | Suggested endpoint | Notes |
 |---|---|---|
-| `getFacilitySummary` | `GET /facilities/:id/summary` | |
+| ✅ `getFacilitySummary` | `GET /facilities/:id/summary` | Learner counts, assignment statuses, average best score, the attention list and recent activity. **Every assignment number is counted from the same rows `listFacilityAssignments` returns**, so the dashboard and the table underneath it cannot disagree |
 | ✅ `listFacilityLearners` | `GET /facilities/:id/learners` | With per-learner assigned / not started / in progress / completed |
 | ✅ `createLearner` | `POST /facilities/:id/learners` | Creates an INVITED learner and emails a set-password link (delivery is B6.2). Email unique platform-wide — including addresses held in facilities the caller cannot see |
 | ✅ `updateLearner` | `PATCH /learners/:id` | 404 if the learner isn't in the caller's facility. An email change on an unclaimed account re-issues the invite |
 | ✅ `setLearnerActive` | `POST /learners/:id/(de)activate` | Deactivating keeps history and kills the learner's sessions. Reactivating someone who never set a password returns them to INVITED |
 | ✅ `resendInvite` | `POST /learners/:id/invite` | The old link stops working. Refused for an account that is already set up |
-| `assignTraining` | `POST /facilities/:id/assignments` | `userIds × moduleIds`. ACTIVE modules only; skip existing pairs; every user must be in the facility |
-| `listFacilityAssignments` | `GET /facilities/:id/assignments` | |
-| `getLearnerReport` | `GET /learners/:id/report` | |
+| ✅ `assignTraining` | `POST /facilities/:id/assignments` | `userIds × moduleIds`. ACTIVE modules only; skip existing pairs; every user must be in the facility. Returns `{created, skipped}`; a deactivated learner is refused by name, and a learner outside the caller's facility is 404 — the path's facility decides nothing |
+| ✅ `listFacilityAssignments` | `GET /facilities/:id/assignments` | Every assignment with its derived status, decisions answered, attempt count, best score and whether the learner is locked out. Status is recomputed rather than read from `learner_progress`, so this table says what the learner's own card says |
+| ✅ `getLearnerReport` | `GET /learners/:id/report` | One learner's full record, built by the same code as their own view — so the report and the learner's screen cannot tell different stories. The reader is an administrator, so rationales are all included. Admins only (403 for a learner, including on their own record) and `managedPerson` scoping, so another facility's learner is 404 |
 
 ### Super Admin only
 | Method | Suggested endpoint | Notes |
 |---|---|---|
-| `getPlatformSummary` | `GET /admin/summary` | |
+| ✅ `getPlatformSummary` | `GET /admin/summary` | Counts across every facility, the per-facility rows and recent activity in one request. "Completed" is the **same SQL rule** each facility's own dashboard uses, so the platform figure is the sum of what the facilities report — see `server/db/completion.ts` |
 | ✅ `listFacilityRows` / `createFacility` / `updateFacility` | `GET/POST /admin/facilities`, `PATCH /admin/facilities/:id` | Names are unique case-insensitively |
 | ✅ `setFacilityActive` | `POST /admin/facilities/:id/(de)activate` | Switching off blocks sign-in and ends the sessions of everyone in that facility, in the same transaction. Nothing is deleted |
 | ✅ `listFacilityAdmins` / `createFacilityAdmin` / `updateFacilityAdmin` | `/admin/facility-admins…` | Several admins per facility are allowed (D11). Created as INVITED. Editing cannot move an admin between facilities |
 | ✅ `setAdminActive` / `resendAdminInvite` / `sendAdminPasswordReset` | `/admin/facility-admins/:id/…` | …`/activate`, `/deactivate`, `/invite`, `/password-reset`. Reset access is refused for an INVITED admin — resend the invite instead |
-| `listActivity` | `GET /admin/activity?facilityId&type&limit` | |
-| `listLeads` | `GET /admin/leads` | Demo requests (D9) |
-| `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete |
-| `saveModuleVideo` | `PUT /admin/modules/:id/video` | https-only URLs (`isSafeMediaUrl`) |
-| `saveCheckpoints` / `saveAssessment` | `PUT /admin/modules/:id/checkpoints`, `…/assessment` | Ids starting with `new-` are created. **Refuse to delete anything a learner has answered** (rewording is fine) |
-| `setModuleStatus` | `POST /admin/modules/:id/status` | Publishing requires `publishProblems()` to be empty; going back to DRAFT is allowed only if never assigned; DISABLED blocks new assignments |
+| ✅ `listActivity` | `GET /admin/activity?facilityId&type&limit` | The whole platform's feed, newest first, including the platform-wide events that belong to no facility. `type` is validated against the database's own enum, so an unknown value is 422 rather than a filter that silently matches nothing; `limit` is capped at 200 |
+| ✅ `listLeads` | `GET /admin/leads` | Demo requests (D9), newest first. Super Admin only twice over: this endpoint's role check, and a row-level security policy that lets no one else read the table — verified by querying as the application role with a Facility Admin's identity (0 rows), a Super Admin's (1), and none at all (0) |
+| ✅ `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete. `GET /admin/modules/:id` returns the whole editor bundle, `answeredCheckpointIds` / `answeredOptionIds` / `answeredQuestionIds` and `publishProblems` included |
+| ✅ `saveModuleVideo` | `PUT /admin/modules/:id/video` | https-only URLs (`isSafeMediaUrl`). Duration is rounded to whole seconds; shortening a video past existing decision points is refused rather than moving them |
+| ✅ `saveCheckpoints` / `saveAssessment` | `PUT /admin/modules/:id/checkpoints`, `…/assessment` | Ids starting with `new-` are created. **Refuse to delete anything a learner has answered** — named by the service, guaranteed by ON DELETE RESTRICT. Each body is the complete set: anything absent is removed. Decision points before a video exists are refused |
+| ✅ `setModuleStatus` | `POST /admin/modules/:id/status` | Publishing requires `publishProblems()` to be empty, and the refusal lists what is missing; going back to DRAFT is allowed only if never assigned; DISABLED blocks new assignments and is always allowed. A DRAFT may be complete — unpublished is not the same as unfinished |
 
 **Not needed on the server:**
 - `resetDemoData` and `subscribe`, which are mock-only.

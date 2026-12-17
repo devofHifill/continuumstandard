@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import type { Facility, User } from "@/lib/types";
 import type { AdminRow, FacilityLearnerRow, FacilityRow } from "@/lib/data/service";
+import { assignmentIsComplete } from "../db/completion";
 import type { Tx } from "../db/context";
 import { activityEvents, facilities, learnerProgress, trainingAssignments, users } from "../db/schema";
 
@@ -48,28 +49,11 @@ function toFacility(row: typeof facilities.$inferSelect): Facility {
 }
 
 /**
- * Postgres's unique-violation code.
- *
- * Needed because the email check cannot be done by reading first: `users` is behind row-level
- * security, so a Facility Admin asking "is this address taken?" cannot see an account in
- * another facility and would be told no. The unique index is the only component that sees the
- * whole platform, so the insert is attempted and its failure translated. Checking first is
- * still worth doing — it produces the friendly message in the common case — but it is an
- * optimisation, not the guarantee.
+ * Re-exported so callers of this repository need only one import. The implementation moved to
+ * `db/errors.ts` in B4, where the content repository needs the same cause-chain walk for
+ * foreign-key violations.
  */
-export function isUniqueViolation(e: unknown, constraint?: string): boolean {
-  // Walk the cause chain. Drizzle wraps the driver's error in a `DrizzleQueryError`, so
-  // `e.code` is undefined and the Postgres `23505` sits on `e.cause` — which is why the first
-  // version of this function silently never matched and a duplicate email came back as a 500.
-  // Bounded, so a self-referential cause cannot spin here.
-  let current: unknown = e;
-  for (let depth = 0; current != null && depth < 5; depth += 1) {
-    const err = current as { code?: string; constraint?: string; cause?: unknown };
-    if (err.code === "23505" && (!constraint || err.constraint === constraint)) return true;
-    current = err.cause;
-  }
-  return false;
-}
+export { isUniqueViolation } from "../db/errors";
 
 export const EMAIL_UNIQUE_INDEX = "users_email_lower_unique";
 
@@ -149,11 +133,13 @@ export async function listFacilityRows(tx: Tx): Promise<FacilityRow[]> {
         SELECT count(*) FROM ${trainingAssignments} a
          WHERE a.facility_id = ${facilities}.id
       )`,
+      // Was `p.status = 'COMPLETED'`, the stored column, until B4.8: that is a second
+      // definition of "complete" and it disagrees with `deriveStatus` exactly when a module's
+      // questions change. One definition, in `db/completion.ts`, shared with the platform
+      // summary so the two dashboards cannot tell different stories.
       completed: sql<number>`(
         SELECT count(*) FROM ${trainingAssignments} a
-          JOIN ${learnerProgress} p
-            ON p.user_id = a.user_id AND p.module_id = a.module_id
-         WHERE a.facility_id = ${facilities}.id AND p.status = 'COMPLETED'
+         WHERE a.facility_id = ${facilities}.id AND ${assignmentIsComplete("a")}
       )`,
     })
     .from(facilities)
