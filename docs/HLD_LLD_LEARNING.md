@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**📐 Planned**
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and one module of the **Backend API** box — authentication (B2, §5.17). Still **📐 Planned**: the API's remaining modules (B3–B4), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -148,7 +148,7 @@ A context diagram shows **who** and **what** the system talks to, without showin
 | Decision | What we chose | Why (in plain words) |
 |---|---|---|
 | Architecture style | **Modular monolith** | One backend app, but organized into clear modules. A small team building in ~10 weeks doesn't need the complexity of microservices. |
-| Multi-tenancy | **Shared database, every facility-owned row tagged with `facility_id`** | Simple and cheap. Isolation is enforced by code on every query. |
+| Multi-tenancy | **Shared database, every facility-owned row tagged with `facility_id`** | Simple and cheap. Isolation is enforced **twice**: every repository call carries the caller's scope, and Postgres row-level security refuses whatever slips through — and refuses everything when no scope is set at all (BD5, §5.16). |
 | Access control | **RBAC** (Role-Based Access Control), enforced on the server | Hiding a button isn't security — someone can call the API directly. |
 | Video | **External streaming provider + signed URLs** | Adaptive streaming is hard to build; signed URLs stop people sharing private video links. |
 | Checkpoint timing | **Runs in the browser**, answers saved to the API | The pause must be instant and exact; saving each answer protects progress. |
@@ -173,7 +173,7 @@ A context diagram shows **who** and **what** the system talks to, without showin
 | **Scale** *(assumption)* | ~50 facilities × ~100 learners ≈ 5,000 users. One API server + one Postgres instance is enough. Heavy video traffic goes to the provider, not us. |
 | **Security** | Hashed passwords, HTTPS everywhere, server-side role + facility checks, input validation. |
 | **Privacy** | Synthetic training scenarios only — **no patient data (PHI)** stored. |
-| **Reliability** | Separate staging and production, daily backups, basic monitoring. |
+| **Reliability** | Separate staging and production — since **BD6**, two Docker stacks on the VPS, each with its own Postgres and volume. Nightly dumps copied **off** the box, basic monitoring. Owned rather than bought: a rehearsed restore (B9.2) now blocks real client data. |
 | **Performance** | Checkpoint pause is client-side so it happens on the exact second. |
 | **Usability** | Responsive (phone/tablet/desktop), accessible (WCAG AA). |
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so is the database (B1): see §5.1 and §5.16. Authentication and the API (B2–B4) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, and authentication (B2): see §5.17. The API itself (B3–B4) is still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1182,6 +1182,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A status recorded in two places is a status that will disagree with itself.** B2 was marked done in its own section heading and still ⬜ 0 / 8 in the overview table at the top of the same file — both written in the same document, both written by me, one of them updated when the work landed. Three more rows had drifted the same way across the roadmap and this document. None of it was found by reading the trackers, which agreed with each other often enough to look fine; it was found by reading them **against the repository**. The fix for the drift is a convention (a phase's status reflects its own tasks; blockers elsewhere are linked, not copied), but the fix for *not noticing* is to check documents against the thing they describe, never against other documents. |
 | 2026-12-16 | **Two checks agreeing proves nothing when they fail the same way.** I believed the deployment scripts had been committed with CRLF endings, because two separate checks said so: `grep -c $'\r'` reported 76, and a Python byte count agreed. Both were wrong, and wrong *identically* — each had lost a backslash passing through a shell heredoc, so one counted every line in the file (76 was simply its line count) and the other searched for the literal two-character text `\r\n`. They looked independent; they shared a failure mode. An `od -c` dump of the raw bytes settled it in one command. **Cross-checks are only independent if they do not share a mechanism** — and when a measurement must be right, read the bytes rather than something derived from them. |
 | 2026-12-16 | **A plausible number is the dangerous kind of wrong.** "76 CR bytes" was believable enough to act on for several steps; had the broken check returned 0 or a million I would have questioned it immediately. The habit that would have caught it in seconds is the one from the argon2 mutation test: run the check against a case you *know* is bad and a case you *know* is good before trusting what it says about the case in question. A measuring instrument needs calibrating too — see [the mutation-testing lesson](#10-lessons-learned-living-record) above. |
 | 2026-12-16 | **The real bug was the quiet one next door.** While chasing line endings that were never wrong, the genuine defect sat in plain sight in the same output: the scripts were staged as mode `100644`, because Windows Git does not record `chmod +x`. Cron on the VPS would have failed with "Permission denied" — a problem that only shows up in production, at 3am. Noise about an imagined fault is also cover for a real one; read the whole output, not just the part you are arguing with. |
