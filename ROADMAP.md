@@ -17,7 +17,7 @@ Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
 | Track | Status |
 |---|---|
 | Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
-| Backend (B0–B9) | 🟨 B1–B3 done, B4 at 5/8, B0 at 5/8, **B4.6 next** — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B1–B3 done, B4 at 6/8, B0 at 5/8, **B4.7 next** — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
 
 Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
 
@@ -63,6 +63,7 @@ Also listed as excluded in our plans: **self-service signup** (Phase 1 accounts 
 | Q4 | Public site page split (`/`, `/training`, `/platform`, `/who-we-serve`, `/about`, `/contact`) | FRONTEND_PLAN change log 2026-11-24 | 💬 Client review |
 | Q5 | Site content: the illustrative dashboard shows non-Phase-1 features (report downloads, settings, team groups), `[PRICE]` placeholders, scenario responses/rationales, Pexels hot-linked images, live domain and share image | FRONTEND_PLAN change log 2026-11-24 | 💬 |
 | Q6 | Video behaviour on replay, seeking, repeat checkpoint visits and network loss | Scope §6 ("define during discovery/QA") | 💬 |
+| Q8 | **A failed attempt tells the learner which questions were wrong, without revealing the answers.** With the default of unlimited retries (Q1) that reduces passing to elimination: answer anything, see which items were marked wrong, flip those, resubmit. The per-question `correct` flag is part of the frontend's results screen, so withholding it is a product decision, not a fix. Options: keep it (fastest feedback, weakest integrity), withhold it until the attempts run out, or set a retry limit per module | `AssessmentResult.review[].correct`, BACKEND_PLAN B4.6, ties to Q1 | 💬 Found 2026-12-17 |
 | Q7 | **May a module have no knowledge check?** Two shared rules disagree: `publishProblems` refuses to publish a module without at least one question, while `deriveStatus` has a branch completing a module "without a knowledge check" on the video alone. Both are honoured as written, so the only way to reach that branch is to publish *with* questions and remove them afterwards — which B4.5 does handle, and which leaves an ACTIVE module that breaks its own publish rules. Either publishing should allow no questions, or `saveAssessment` should refuse to empty a published module's check | `lib/content.ts` §91, `lib/learning.ts` `deriveStatus`, BACKEND_PLAN B4.5 | 💬 Found 2026-12-17 |
 
 ---

@@ -1,10 +1,12 @@
 import "server-only";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { CheckpointOption, CheckpointResponse, DecisionCheckpoint, LearnerProgress } from "@/lib/types";
 import type { Tx } from "../db/context";
 import {
+  answerOptions,
   assessmentAttempts,
   assessmentQuestions,
+  attemptAnswers,
   checkpointOptions,
   checkpointResponses,
   decisionCheckpoints,
@@ -259,4 +261,132 @@ export async function hasPassedAssessment(tx: Tx, userId: string, moduleId: stri
     )
     .limit(1);
   return !!row;
+}
+
+// ── The knowledge check (B4.6) ────────────────────────────
+
+export interface LearnerQuestion {
+  id: string;
+  text: string;
+  options: { id: string; label: string }[];
+}
+
+/**
+ * The knowledge check **as a learner may see it**: no `isCorrect`, no `feedback`.
+ *
+ * This is the one query in the codebase where a wrong column would hand over the answers. It
+ * is written as an explicit projection for that reason, and `learning.test.ts` reads this
+ * function's source and fails if `isCorrect` appears in it — the same guard as the playback
+ * rationales, for a much higher stake.
+ *
+ * `content.findAssessment` returns the key and is for the editor and the scorer, which run on
+ * the server. Nothing that builds a response for a learner may call it.
+ */
+export async function listQuestionsForLearner(tx: Tx, assessmentId: string): Promise<LearnerQuestion[]> {
+  const questions = await tx
+    .select({ id: assessmentQuestions.id, text: assessmentQuestions.text })
+    .from(assessmentQuestions)
+    .where(eq(assessmentQuestions.assessmentId, assessmentId))
+    .orderBy(asc(assessmentQuestions.sortOrder));
+  if (questions.length === 0) return [];
+
+  const options = await tx
+    .select({ id: answerOptions.id, questionId: answerOptions.questionId, label: answerOptions.label })
+    .from(answerOptions)
+    .where(inArray(answerOptions.questionId, questions.map((q) => q.id)))
+    .orderBy(asc(answerOptions.sortOrder));
+
+  return questions.map((q) => ({
+    ...q,
+    options: options.filter((o) => o.questionId === q.id).map(({ id, label }) => ({ id, label })),
+  }));
+}
+
+/** Every attempt this learner has made at this knowledge check, oldest first. */
+export async function listAttempts(tx: Tx, userId: string, assessmentId: string) {
+  return tx
+    .select({
+      id: assessmentAttempts.id,
+      scorePercent: assessmentAttempts.scorePercent,
+      passed: assessmentAttempts.passed,
+      submittedAt: assessmentAttempts.submittedAt,
+    })
+    .from(assessmentAttempts)
+    .where(and(eq(assessmentAttempts.userId, userId), eq(assessmentAttempts.assessmentId, assessmentId)))
+    .orderBy(asc(assessmentAttempts.submittedAt));
+}
+
+/**
+ * Take the learner's progress row for this module as a lock for the rest of the transaction.
+ *
+ * Attempt limits are the one rule here that a second browser tab could break: two submissions
+ * arriving together both count the attempts so far, both find one remaining, and both insert.
+ * Unlike a decision point there is no unique constraint to lean on, because attempts are
+ * *meant* to accumulate.
+ *
+ * So the progress row stands in for a per-learner, per-module mutex. Every learner who can
+ * reach the knowledge check has one — getting there requires finishing the video, which writes
+ * it — and `FOR UPDATE` makes the second transaction wait until the first has committed its
+ * attempt, so it counts a true number. Returns false when there is no row, which the caller
+ * treats as "has not watched the video".
+ */
+export async function lockProgressForUpdate(tx: Tx, userId: string, moduleId: string): Promise<boolean> {
+  const rows = await tx.execute(sql`
+    SELECT 1 FROM ${learnerProgress}
+     WHERE ${learnerProgress.userId} = ${userId}
+       AND ${learnerProgress.moduleId} = ${moduleId}
+     FOR UPDATE
+  `);
+  return rows.rows.length > 0;
+}
+
+export interface AttemptValues {
+  id: string;
+  userId: string;
+  assessmentId: string;
+  facilityId: string;
+  scorePercent: number;
+  passed: boolean;
+  /** questionId → chosen optionId */
+  answers: Record<string, string>;
+}
+
+/** Record a graded attempt and what was chosen, in the caller's transaction. */
+export async function insertAttempt(tx: Tx, values: AttemptValues) {
+  const { answers, ...attempt } = values;
+  const rows = await tx.insert(assessmentAttempts).values(attempt).returning();
+  if (rows.length !== 1) {
+    throw new Error(`Recording attempt ${values.id} affected ${rows.length} rows; a policy is refusing it.`);
+  }
+  const chosen = Object.entries(answers);
+  if (chosen.length) {
+    await tx
+      .insert(attemptAnswers)
+      .values(chosen.map(([questionId, optionId]) => ({ attemptId: values.id, questionId, optionId })));
+  }
+  return {
+    id: rows[0].id,
+    scorePercent: rows[0].scorePercent,
+    passed: rows[0].passed,
+    submittedAt: rows[0].submittedAt.toISOString(),
+  };
+}
+
+/** Mark a module complete because its knowledge check has just been passed. */
+export async function markCompleted(tx: Tx, userId: string, moduleId: string): Promise<void> {
+  const rows = await tx
+    .update(learnerProgress)
+    .set({ status: "COMPLETED", completedAt: new Date(), updatedAt: new Date() })
+    .where(
+      and(
+        eq(learnerProgress.userId, userId),
+        eq(learnerProgress.moduleId, moduleId),
+        // Keep the first completion's timestamp if somehow already complete.
+        ne(learnerProgress.status, "COMPLETED"),
+      ),
+    )
+    .returning({ userId: learnerProgress.userId });
+  if (rows.length > 1) {
+    throw new Error(`Completing ${moduleId} for ${userId} affected ${rows.length} rows.`);
+  }
 }

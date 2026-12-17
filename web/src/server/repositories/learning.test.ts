@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkpointOptions, decisionCheckpoints } from "../db/schema";
+import { answerOptions, assessmentQuestions, checkpointOptions, decisionCheckpoints } from "../db/schema";
 
 /**
  * What the playback bundle is allowed to contain (B4.4).
@@ -22,6 +22,11 @@ import { checkpointOptions, decisionCheckpoints } from "../db/schema";
 async function playbackSource(): Promise<string> {
   const repository = await import("./learning");
   return repository.listCheckpointsForPlayback.toString();
+}
+
+async function learnerQuestionsSource(): Promise<string> {
+  const repository = await import("./learning");
+  return repository.listQuestionsForLearner.toString();
 }
 
 describe("the playback projection", () => {
@@ -50,5 +55,42 @@ describe("the playback projection", () => {
     // whoever renames it learns that the string assertions above have gone stale.
     expect(Object.keys(decisionCheckpoints)).toContain("generalRationale");
     expect(Object.keys(checkpointOptions)).toContain("rationale");
+  });
+});
+
+/**
+ * What the learner-facing knowledge check is allowed to contain (B4.6).
+ *
+ * This is the highest-stakes projection in the codebase: one wrong column and the response
+ * that sets a test also answers it. `listQuestionsForLearner` names its columns for that
+ * reason, and these tests fail if the answer key or the per-question feedback appears in it.
+ *
+ * `content.findAssessment` *does* return the key — the editor and the scorer need it — so the
+ * protection is not "the key is unreachable" but "this particular query does not fetch it".
+ * That distinction is exactly what a reviewer skims past, and what a later edit undoes.
+ */
+describe("the learner's view of a knowledge check", () => {
+  it("does not select the answer key", async () => {
+    const source = await learnerQuestionsSource();
+    expect(source).not.toContain("isCorrect");
+    expect(source).not.toMatch(/answerOptions\s*\.\s*isCorrect/);
+  });
+
+  it("does not select the per-question feedback either", async () => {
+    // Feedback explains the right answer, so sending it early gives the game away too.
+    const source = await learnerQuestionsSource();
+    expect(source).not.toMatch(/assessmentQuestions\s*\.\s*feedback/);
+  });
+
+  it("still selects what the quiz screen cannot be drawn without", async () => {
+    const source = await learnerQuestionsSource();
+    for (const column of ["text", "label", "sortOrder"]) {
+      expect(source).toContain(column);
+    }
+  });
+
+  it("guards the right field names", () => {
+    expect(Object.keys(answerOptions)).toContain("isCorrect");
+    expect(Object.keys(assessmentQuestions)).toContain("feedback");
   });
 });

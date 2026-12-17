@@ -235,3 +235,13 @@ export const progressUpdateSchema = z.object({
   furthestSec: z.coerce.number().finite(),
   videoCompleted: z.boolean().optional(),
 });
+
+/**
+ * A knowledge-check attempt (B4.6): questionId → chosen optionId, and nothing else.
+ *
+ * Notably absent: the score and whether it passed. Those are computed on the server, so there
+ * is no field here for a client to assert them in.
+ */
+export const attemptSchema = z.object({
+  answers: z.record(z.string().trim().min(1), z.string().trim().min(1)),
+});

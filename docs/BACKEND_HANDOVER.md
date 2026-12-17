@@ -49,7 +49,7 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Built and verified: auth (B2), accounts & facilities (B3), content, publishing & assignments (B4.1–B4.3), and the scenario player with progress (B4.4–B4.5)** — marked ✅ below, each
+**Built and verified: auth (B2), accounts & facilities (B3), content, publishing & assignments (B4.1–B4.3), the scenario player with progress (B4.4–B4.5), and the knowledge check (B4.6)** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
 
@@ -82,8 +82,8 @@ input rather than the message, suspect the error *type* on the server, not the n
 | ✅ `getPlayback` | `GET /me/training/:moduleId/playback` | Video, checkpoints, saved position. **Improvement made:** rationales are *not* sent up front — they arrive with the answer. 404 for anyone who is not an assigned learner, administrators included, since a 403 on a named module would confirm it exists. A learner with no progress row gets a synthesised NOT_STARTED; nothing is written until B4.5 |
 | ✅ `submitCheckpointResponse` | `POST /me/checkpoints/:id/response` | **Idempotent:** the first answer wins and a repeat returns it, marked `alreadyAnswered`, with the feedback for the option *first* chosen. Decided by the unique constraint rather than a pre-check, so two tabs cannot both be first. An option belonging to another decision point is 422 |
 | ✅ `saveProgress` | `PUT /me/training/:moduleId/progress` | `furthestSec` only ever increases, is capped at the video length, and is raised to the current position. **Added as asked:** `videoCompleted` is accepted only within the last 2% or ten seconds of the video, whichever is more generous — otherwise it is ignored, not rejected, and the response shows what was actually stored. Out-of-range positions are corrected rather than refused, since the player calls this every few seconds. Completion keeps its original timestamp when a learner rewatches |
-| `getMyAssessment` | `GET /me/training/:moduleId/assessment` | **Never send the answer key.** Only after the video is completed, not yet passed, and attempts remain |
-| `submitAssessment` | `POST /me/training/:moduleId/assessment/attempts` | **Score on the server.** On a pass, mark the module COMPLETED. Reveal the correct answers only after a pass |
+| ✅ `getMyAssessment` | `GET /me/training/:moduleId/assessment` | **The answer key is not in the response.** Not hidden — not selected: `listQuestionsForLearner` names its columns, and a test reads that function's source and fails if `isCorrect` or `feedback` appears. Per-question feedback is withheld too, since it explains the right answer. Gated on the video being finished, the check not already passed, and an attempt remaining; a learner who fails any of those gets 422 with the reason, and a non-learner or unassigned module gets 404 |
+| ✅ `submitAssessment` | `POST /me/training/:moduleId/assessment/attempts` | **Scored here.** The body is `{answers: {questionId: optionId}}` and nothing else — there is no score or pass field for a client to assert, and one sent anyway is ignored. Every question must be answered with one of *its own* options: another question's option id is a real row the foreign key would accept, so it is checked explicitly and refused. On a pass the module is marked COMPLETED in the same transaction. `correctLabel` and `feedback` appear only once they cannot help a retry — a pass, or no attempts left. The attempt limit holds under concurrent submissions (`FOR UPDATE` on the progress row), so two tabs cannot buy an extra attempt |
 | `listMyActivity` | `GET /me/activity` | |
 
 ### Facility Admin (own facility; a Super Admin must name the facility)

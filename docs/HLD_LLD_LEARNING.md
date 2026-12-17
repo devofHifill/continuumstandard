@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) and the scenario player with progress (B4.4–B4.5, §§5.20–5.21). Still **📐 Planned**: scoring and the learner's own views (B4.6–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21) and the knowledge check (B4.6, §5.22). Still **📐 Planned**: the learner's own views and reports (B4.7–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, and progress (B4.5): see §5.21. Scoring and the learner's own endpoints (B4.6–B4.8) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, and the knowledge check (B4.6): see §5.22. The learner's own endpoints and the reports (B4.7–B4.8) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1141,6 +1141,73 @@ conflict, the job is to surface it, not to quietly choose.**
 
 ---
 
+
+### 5.22 Keeping an answer key (B4.6) 🛠 Built
+
+The knowledge check is the first thing in this API with something an ordinary, honest user has
+a reason to want: the answers. Worth being precise about what protecting it means.
+
+**"The screen does not show it" is not protection.** A field in a response has been published.
+Anyone can open the network tab; a script never opens the page at all. So the question is never
+"does the UI render it" but **"is it in the bytes that left the server".**
+
+#### Two queries over the same table
+
+The editor needs the key. The scorer needs the key. The learner must not have it — yet.
+
+| Query | Returns `isCorrect` | Who it serves |
+|---|---|---|
+| `content.findAssessment` | yes | the editor, and the scorer, both on the server |
+| `learning.listQuestionsForLearner` | **no** | the quiz screen |
+
+The guarantee is *not* "the key is unreachable". It is "**this** query does not fetch it". That
+is a much weaker-sounding promise, and it is the honest one — so it is written down as a test
+that reads the function's own source and fails if `isCorrect` appears in it. The comment above
+the query says why, because the next person to add "just one more column" will read that
+comment and not the test.
+
+#### Scoring, and why the body has no score field
+
+The client sends which option was chosen for each question. It does **not** send a score, and
+not because the frontend is distrusted: the frontend runs on the learner's machine, so anything
+it computes is a claim. The schema simply has no field to put one in. A submission with
+`scorePercent: 100` attached to five wrong answers is accepted — and scored 0.
+
+One subtler check: every answer must be one of **its own question's** options. Another
+question's option id is a real row, so the foreign key would accept it happily and the attempt
+would be graded against nonsense. **A foreign key proves a row exists, never that it belongs
+where you are putting it.**
+
+#### The attempt limit needed a lock
+
+Everything else here is enforced by a constraint or a projection. The attempt limit cannot be:
+attempts are *meant* to accumulate, so there is nothing for a unique index to forbid. Two
+browser tabs submitting together both count the attempts so far, both find one remaining, and
+both insert — and the limit has quietly become two.
+
+The fix is to make the two submissions take turns. The learner's progress row is read
+`FOR UPDATE` at the start of the transaction, so the second one waits until the first has
+committed and then counts a true number. It works as a mutex because **everyone who can reach
+the knowledge check necessarily has that row** — getting there requires finishing the video,
+which writes it. Four simultaneous submissions against a one-attempt check: one accepted,
+three told their attempts are used up.
+
+> `SELECT … FOR UPDATE` is the tool for a rule you can only enforce by *counting*, where a
+> unique constraint is the tool for a rule you can enforce by *forbidding*. Reach for the
+> constraint first; it needs no lock and cannot be forgotten.
+
+#### What the learner learns, and when
+
+The key appears only when it can no longer help: the learner passed, or has no attempt left to
+use it on. But a failed attempt still says *which questions* were wrong — and with the default
+of unlimited retries, that turns passing into elimination: answer anything, see what was marked
+wrong, flip it, resubmit. The flag is part of the frontend's results screen, so removing it is
+a product decision rather than a fix, and it is written up as an open question (Q8) next to the
+retry-limit question it depends on. **Worth noticing that a feature can be perfectly
+implemented and still defeat the thing it was built to measure.**
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1421,6 +1488,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 143 | 2026-12-17 | HLD | `videoCompleted` is accepted only within the last 2% or ten seconds of the video, whichever is more generous, and a premature claim is **ignored rather than rejected** | The flag arrives in a request body, so it is a claim: anyone can post it ten seconds in. It cannot demand the exact last second either — `ended` can fire early, HLS rounds, and the duration is a whole number against the browser's float. Two bounds because the right tolerance for a ten-minute scenario is proportional and for a one-minute clip is absolute. Ignoring rather than refusing keeps an honest early `ended` from becoming an error | Trust the flag (the mock — completion becomes self-service); demand the exact end (honest players get stuck one second short); 422 on a premature claim (noisy, and the client cannot do anything about it) |
 | 144 | 2026-12-17 | LLD | `completedAt` is kept from the **first** completion; rewatching does not refresh it, and never un-completes a module | A date in a report should say when the learner finished, not when they last opened it. The database makes COMPLETED and `completedAt` the same state, so this is also what keeps the pair honest | Refresh on every save while complete (the report drifts); clear it on rewatch (a finished module becomes unfinished because somebody looked at it again) |
 | 145 | 2026-12-17 | LLD | MODULE_STARTED and MODULE_COMPLETED are written **on the transition only**, inside the save's own transaction | The endpoint is called every few seconds; an event per save would bury the feed. Writing them in the same transaction is what stops a feed that claims a completion the data does not record. Also fixes the mock, which logged completion only when a knowledge check was passed, so modules without one finished in silence | Log every save and filter when reading (the feed becomes a log); log afterwards in its own transaction (an event can outlive a rolled-back save) |
+| 146 | 2026-12-17 | HLD | The learner's view of a knowledge check is a **separate query** that does not select `isCorrect` or `feedback`, guarded by a test that reads the query's own source | The editor and the scorer legitimately need the key, so it cannot simply be unreadable. Two queries over one table is the smallest arrangement where the learner-facing one can be inspected and pinned. Pinning it by source text is crude but catches the actual failure — somebody adding a column to an existing projection | One query plus a strip-the-fields step (the key is fetched and one forgotten response leaks it); column-level RLS for learners (defeated by the scorer needing the key in the same transaction); trusting review (this is the one query where review is the only barrier) |
+| 147 | 2026-12-17 | LLD | The attempt body has no score or pass field, and an answer must be one of **its own question's** options | A score computed on the learner's machine is a claim. Omitting the field is better than validating it, because there is then nothing to argue about. The per-question check matters because a foreign key proves the option row exists, not that it belongs to the question it was submitted for | Accept and verify a client score (invites the argument); trust the foreign key alone (an attempt graded against another question's options) |
+| 148 | 2026-12-17 | LLD | The attempt limit is enforced by taking the learner's progress row `FOR UPDATE` for the transaction | Attempts accumulate by design, so no unique constraint can count them; two tabs would each see one attempt left. The progress row works as a per-learner, per-module mutex because reaching the knowledge check requires finishing the video, which writes it | A unique index (nothing to make unique); counting without a lock (the race is the whole problem); serialisable isolation (a retry loop on every submission for one rule); an advisory lock (the same effect, with a key to invent and no row to point at) |
+| 149 | 2026-12-17 | HLD | Correct answers and explanations are released only on a pass or when no attempt remains — but which *questions* were wrong is reported either way | Feedback is useless after the fact and dangerous before it. Revealing the key when no retry remains costs nothing and is where the learning happens. The per-question flag is part of the frontend's results screen; with unlimited retries it also makes passing an exercise in elimination, which is a product decision rather than a bug — ROADMAP Q8 | Reveal everything on every attempt (a two-attempt pass for anyone); reveal nothing until a pass (a learner who runs out never finds out what was right); silently drop the per-question flag (breaks the agreed results screen) |
 
 ---
 
@@ -1428,6 +1499,8 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A unique constraint forbids; a lock counts.** Most rules in this API are enforced by something the database refuses outright — one response per checkpoint, one email per user. The attempt limit looked the same and is not: attempts are *meant* to pile up, so there is nothing to forbid, and "at most three" can only be checked by counting what is already there. A count without a lock is a race by construction, however careful the code around it looks. **Ask of every rule: can the database refuse this, or must something count it? Only the second kind needs `FOR UPDATE`** — and the first kind should never be given one. |
+| 2026-12-17 | **"The UI does not show it" is not a security property.** The answer key is kept from learners by a query that does not select it, not by a screen that does not render it — because a field in a response has already left the building, whatever the page does with it. The useful habit is to stop asking what the interface displays and ask what is in the bytes. It also changes what a test can check: rendering is hard to pin down, while "this query does not name that column" is a string you can assert. |
 | 2026-12-17 | **A constraint tells you two numbers are related, never which one to move.** `learner_progress` requires the resume point to be at or behind the furthest point reached. A client that reports `position: 120, furthest: 0` violates it, and there are two valid repairs: pull the position back to 0, or push the furthest point up to 120. Both satisfy the database; one of them silently rewinds the learner by two minutes. The constraint is silent on which is right, because that is a question about *what the data means* — and here the meaning settles it, since being at 2:00 is itself proof of having reached 2:00. **Treat a check constraint as a question to answer, not an answer.** |
 | 2026-12-17 | **`grep` is not a scope test.** Checking that one learner's playback bundle does not contain another's answers, the obvious assertion was that the body must not contain `cp-intake-1-opt-b`. It failed — and the code was right. That id is in *every* learner's bundle, because it is one of the buttons the player has to draw; an option id and an answer are different things that happen to share a string. A substring search over JSON cannot tell a field's *identity* from its *value*, which is precisely what scoping is about. The replacement parses the response and asks the real question: does every row in `responses` belong to the caller? **When asserting about structure, parse the structure** — and a passing substring check is no better than a failing one, since the id would be present either way. |
 | 2026-12-17 | **A test that cannot fail is not evidence.** Checking the new content policies, the first script set the caller's identity with `SET LOCAL` outside a transaction, where it silently does nothing. Postgres warned, the Facility Admin's UPDATE reported `UPDATE 0`, and that is precisely what a working policy looks like — so it read as a pass. Nobody had an identity at all; *everything* was refused, including the Super Admin's write, which should have been the tell. The rewrite asserts the identity first (`app.current_role_name()` → `FACILITY_ADMIN`) and only then the refusal. **Before believing a negative result, prove the positive one in the same breath:** show the thing is allowed for someone, or the refusal means nothing. |
