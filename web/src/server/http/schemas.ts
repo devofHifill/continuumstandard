@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { activityTypeEnum } from "../db/schema/enums";
 import { ServiceError } from "@/lib/data/service";
 
 /**
@@ -244,4 +245,20 @@ export const progressUpdateSchema = z.object({
  */
 export const attemptSchema = z.object({
   answers: z.record(z.string().trim().min(1), z.string().trim().min(1)),
+});
+
+/**
+ * The activity feed's query string (B4.8).
+ *
+ * `type` is checked against the known events rather than passed through: an unknown value
+ * should be a 422 saying so, not a filter that quietly matches nothing and looks like a feed
+ * with no activity in it.
+ */
+export const activityFilterSchema = z.object({
+  facilityId: z.string().trim().min(1).optional(),
+  // Taken from the database's own enum, not retyped: the first version of this schema listed
+  // the types from memory and invented three that do not exist. One list, in one place, and a
+  // filter value is then guaranteed to be a legal column value too.
+  type: z.enum(activityTypeEnum.enumValues, { message: "That isn't an activity type." }).optional(),
+  limit: z.coerce.number().int().positive().max(200).optional(),
 });

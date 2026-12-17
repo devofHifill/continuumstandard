@@ -49,7 +49,7 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Built and verified: auth (B2), accounts & facilities (B3), content, publishing & assignments (B4.1–B4.3), the scenario player with progress (B4.4–B4.5), the knowledge check (B4.6), and the learner views and facility reports (B4.7)** — marked ✅ below, each
+**Built and verified: auth (B2), accounts & facilities (B3) and the whole training and learning API (B4) — content and publishing, assignments, the scenario player, progress, the knowledge check, the learner views, and the facility and platform reports** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
 
@@ -102,13 +102,13 @@ input rather than the message, suspect the error *type* on the server, not the n
 ### Super Admin only
 | Method | Suggested endpoint | Notes |
 |---|---|---|
-| `getPlatformSummary` | `GET /admin/summary` | |
+| ✅ `getPlatformSummary` | `GET /admin/summary` | Counts across every facility, the per-facility rows and recent activity in one request. "Completed" is the **same SQL rule** each facility's own dashboard uses, so the platform figure is the sum of what the facilities report — see `server/db/completion.ts` |
 | ✅ `listFacilityRows` / `createFacility` / `updateFacility` | `GET/POST /admin/facilities`, `PATCH /admin/facilities/:id` | Names are unique case-insensitively |
 | ✅ `setFacilityActive` | `POST /admin/facilities/:id/(de)activate` | Switching off blocks sign-in and ends the sessions of everyone in that facility, in the same transaction. Nothing is deleted |
 | ✅ `listFacilityAdmins` / `createFacilityAdmin` / `updateFacilityAdmin` | `/admin/facility-admins…` | Several admins per facility are allowed (D11). Created as INVITED. Editing cannot move an admin between facilities |
 | ✅ `setAdminActive` / `resendAdminInvite` / `sendAdminPasswordReset` | `/admin/facility-admins/:id/…` | …`/activate`, `/deactivate`, `/invite`, `/password-reset`. Reset access is refused for an INVITED admin — resend the invite instead |
-| `listActivity` | `GET /admin/activity?facilityId&type&limit` | |
-| `listLeads` | `GET /admin/leads` | Demo requests (D9) |
+| ✅ `listActivity` | `GET /admin/activity?facilityId&type&limit` | The whole platform's feed, newest first, including the platform-wide events that belong to no facility. `type` is validated against the database's own enum, so an unknown value is 422 rather than a filter that silently matches nothing; `limit` is capped at 200 |
+| ✅ `listLeads` | `GET /admin/leads` | Demo requests (D9), newest first. Super Admin only twice over: this endpoint's role check, and a row-level security policy that lets no one else read the table — verified by querying as the application role with a Facility Admin's identity (0 rows), a Super Admin's (1), and none at all (0) |
 | ✅ `listModuleRows` / `getModuleForEdit` / `createModule` / `updateModuleDetails` | `/admin/modules…` | New modules start as DRAFT and can be incomplete. `GET /admin/modules/:id` returns the whole editor bundle, `answeredCheckpointIds` / `answeredOptionIds` / `answeredQuestionIds` and `publishProblems` included |
 | ✅ `saveModuleVideo` | `PUT /admin/modules/:id/video` | https-only URLs (`isSafeMediaUrl`). Duration is rounded to whole seconds; shortening a video past existing decision points is refused rather than moving them |
 | ✅ `saveCheckpoints` / `saveAssessment` | `PUT /admin/modules/:id/checkpoints`, `…/assessment` | Ids starting with `new-` are created. **Refuse to delete anything a learner has answered** — named by the service, guaranteed by ON DELETE RESTRICT. Each body is the complete set: anything absent is removed. Decision points before a video exists are refused |

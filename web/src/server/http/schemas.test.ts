@@ -1,14 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ServiceError } from "@/lib/data/service";
 import { assessmentProblems, moduleDetailProblems } from "@/lib/content";
-import {
-  assessmentSchema,
-  facilityInputSchema,
-  learnerInputSchema,
-  moduleDetailsSchema,
-  parseOrThrow,
-  profileSchema,
-} from "./schemas";
+import { activityTypeEnum } from "../db/schema/enums";
+import { activityFilterSchema, assessmentSchema, facilityInputSchema, learnerInputSchema, moduleDetailsSchema, parseOrThrow, profileSchema } from "./schemas";
 
 /**
  * Input validation at the boundary (BD11), and the two things B3 found the hard way.
@@ -129,5 +123,33 @@ describe("the schemas leave the content rules their own voice", () => {
       estimatedMinutes: 5,
     }).success).toBe(false);
     expect(assessmentSchema.safeParse({ passPercent: Number.POSITIVE_INFINITY, questions: [] }).success).toBe(false);
+  });
+});
+
+/**
+ * The activity filter's types are the database's types (B4.8).
+ *
+ * The first version of `activityFilterSchema` listed the event types from memory and invented
+ * three that do not exist, so a filter the frontend sent would have been rejected while a type
+ * the server writes would have been unfilterable. This test is here because that mistake is
+ * invisible in review: a plausible list of constants looks exactly like a correct one.
+ */
+describe("the activity filter speaks the database's language", () => {
+  it("accepts every type the column can hold", () => {
+    for (const type of activityTypeEnum.enumValues) {
+      expect(activityFilterSchema.safeParse({ type }).success).toBe(true);
+    }
+  });
+
+  it("refuses one it cannot hold, with a readable message", () => {
+    const result = activityFilterSchema.safeParse({ type: "FACILITY_UPDATED" });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("That isn't an activity type.");
+  });
+
+  it("caps how much of the feed one request may take", () => {
+    expect(activityFilterSchema.safeParse({ limit: 200 }).success).toBe(true);
+    expect(activityFilterSchema.safeParse({ limit: 201 }).success).toBe(false);
+    expect(activityFilterSchema.safeParse({ limit: 0 }).success).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import type { Facility, User } from "@/lib/types";
 import type { AdminRow, FacilityLearnerRow, FacilityRow } from "@/lib/data/service";
+import { assignmentIsComplete } from "../db/completion";
 import type { Tx } from "../db/context";
 import { activityEvents, facilities, learnerProgress, trainingAssignments, users } from "../db/schema";
 
@@ -132,11 +133,13 @@ export async function listFacilityRows(tx: Tx): Promise<FacilityRow[]> {
         SELECT count(*) FROM ${trainingAssignments} a
          WHERE a.facility_id = ${facilities}.id
       )`,
+      // Was `p.status = 'COMPLETED'`, the stored column, until B4.8: that is a second
+      // definition of "complete" and it disagrees with `deriveStatus` exactly when a module's
+      // questions change. One definition, in `db/completion.ts`, shared with the platform
+      // summary so the two dashboards cannot tell different stories.
       completed: sql<number>`(
         SELECT count(*) FROM ${trainingAssignments} a
-          JOIN ${learnerProgress} p
-            ON p.user_id = a.user_id AND p.module_id = a.module_id
-         WHERE a.facility_id = ${facilities}.id AND p.status = 'COMPLETED'
+         WHERE a.facility_id = ${facilities}.id AND ${assignmentIsComplete("a")}
       )`,
     })
     .from(facilities)

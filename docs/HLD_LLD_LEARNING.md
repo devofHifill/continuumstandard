@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22) and the learner views and facility reports (B4.7, §5.23). Still **📐 Planned**: the platform summary and leads (B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) and the platform view (B4.8, §5.24). **B4 is complete** — next is video delivery (B5), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, and the learner views and facility reports (B4.7): see §5.23. The platform summary and leads (B4.8) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, and the platform view (B4.8): see §5.24. B4 is complete; video delivery (B5) is next.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1294,6 +1294,87 @@ the compiler stops helping.
 
 ---
 
+
+### 5.24 Two definitions of one word (B4.8) 🛠 Built
+
+Three endpoints — an overview, a feed, a list of demo requests. The code was short. Reading
+the code already there was the work.
+
+#### The bug that review cannot see
+
+A platform total should be the sum of its facilities, so building `/admin/summary` meant reading
+how a facility counts its completed assignments. Two answers were already in the codebase:
+
+| Written in | Counts a completion as |
+|---|---|
+| `listFacilityRows` (B3) | `learner_progress.status = 'COMPLETED'` |
+| `deriveStatus` / B4.7 | video watched **and** (check passed **or** no check) |
+
+Both are reasonable. Both pass their tests. They give the same answer almost always — which is
+exactly why the first one survived review, and why the disagreement would have been found by a
+client rather than by us. They part company precisely when something interesting happens:
+
+- a module's questions are removed, so someone who finished the video is now complete while the
+  stored row still says IN_PROGRESS (reachable — see ROADMAP Q7);
+- questions are added to a module somebody already completed.
+
+Then a Super Admin's facility list disagrees with the Facility Admin's own dashboard, and
+**neither screen is wrong by its own definition**. There is no bug to find in either query.
+
+> **A rule expressed twice is a rule that is true at most once.** The second copy does not
+> announce itself as a copy; it looks like an ordinary `WHERE` clause.
+
+The fix is one piece of SQL in `server/db/completion.ts`, used by both. Note what it is *not*:
+it is not "always derive in TypeScript". A dashboard that needs one number should not fetch
+every assignment to count them in JavaScript. The rule has to exist in SQL as well — the goal
+is one SQL copy, not none.
+
+**The mock had it right.** Its `facilityRow` derives, like everything else it does. So B3's
+version was a deviation, not a decision — which is the argument for the contract suite in B8.1:
+the mock's tests run against the real API and this would have failed on day one.
+
+#### Proving a fix that only shows under stress
+
+"Both dashboards now agree" is unfalsifiable on a fresh seed, where stored and derived agree by
+construction. So the suite *creates* the disagreement: it marks a learner's video complete,
+empties that module's knowledge check, and then reads everything. The stored column says 2; every
+derived count says 3; the platform total, the facility row and the learner's own card all still
+say the same thing as each other. **A test for a consistency fix has to manufacture the
+inconsistency, or it is testing nothing.**
+
+#### A list written from memory, again
+
+`activityFilterSchema` first listed the fourteen event types by hand — and invented three.
+`FACILITY_UPDATED`, `USER_UPDATED` and `USER_STATUS_CHANGED` do not exist; the real names are
+`FACILITY_DEACTIVATED`, `USER_DEACTIVATED` and friends. It typechecked perfectly, because a
+plausible list of string literals is indistinguishable from a correct one.
+
+It now reads `activityTypeEnum.enumValues` — the database's own enum. Two things follow for free:
+a filter value is guaranteed to be a legal column value, and adding an event type cannot leave
+the filter behind. The same shape of mistake as `assigned_by` in B4.7, one section earlier:
+**wherever the type checker stops watching, write down where the truth lives instead.**
+
+#### Checking a policy as the right role
+
+The leads table holds personal data with no facility to scope it to, so it is Super Admin only
+in two places: this endpoint's role check, and the policy from migration 0001.
+
+The first attempt to verify the policy connected as `continuum`, which **owns** the table and is
+therefore exempt from row-level security (the schema uses ENABLE, not FORCE). It saw every row,
+which reads like a broken policy. The honest check connects as `continuum_app`:
+
+| Identity set | Leads visible |
+|---|---|
+| Facility Admin | 0 |
+| Super Admin | 1 |
+| none at all | 0 |
+
+This is the mirror of B4.1's mistake, where a check that set no identity at all looked like a
+policy that worked. **Both directions of that error produce a confident, wrong answer** — so a
+policy check is only worth running when it first proves it is being run as somebody.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1582,6 +1663,9 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 151 | 2026-12-17 | LLD | A rationale is released per decision point, only when that decision has been **answered**, and the condition is a SQL `CASE` over the left-joined response | One result set must both reveal and withhold, so columns cannot decide it. Putting the condition in SQL means an unearned rationale is never read from the table, rather than fetched and dropped by a `map` an edit could remove silently. "Answered" rather than "module finished", because a rewatch can still answer an untouched decision for the first time | Strip after fetching (one deleted line leaks everything, and no test fails); release on completion (a rewatch would walk into spoiled decisions); never release (the review screen loses its point) |
 | 152 | 2026-12-17 | HLD | 404 for a request that **names** a record the caller may not see; 403 for a collection | The 404-not-403 rule exists to stop the API confirming which records exist. A collection names nothing, so there is nothing to confirm, and answering 404 would tell a Facility Admin their own training list does not exist | 404 everywhere (simpler to state, and it lies); 403 everywhere (turns every named module into an existence oracle) |
 | 153 | 2026-12-17 | LLD | Progress status is **recomputed on every read** rather than trusted from `learner_progress.status` | The stored value is the player's account of things; it does not know that a knowledge check was passed, or that a module's questions were removed since. Deriving it with the shared function is what makes the learner's card and the admin's table agree by construction | Trust the stored column (two screens disagree the moment anything else changes a module); recompute and write back on read (a GET that writes, and a race between two readers) |
+| 154 | 2026-12-17 | HLD | "Is this assignment complete?" has **one** SQL definition (`server/db/completion.ts`), shared by the facility rows and the platform summary | It was written twice — B3 read the stored status column, B4.7 derives it — and the two agree until a module's questions change, at which point two dashboards disagree with no query being wrong. Counts must exist in SQL (a number should not cost every row), so the goal is one SQL copy rather than none | Derive everywhere in TypeScript (fetches every assignment to produce one number); keep the stored column authoritative and backfill it on every content change (a migration-shaped job triggered by an edit, and still wrong between the two writes) |
+| 155 | 2026-12-17 | LLD | The activity filter's types come from `activityTypeEnum.enumValues`, not a hand-written list | The hand-written version invented three types that do not exist and typechecked perfectly, because a plausible list of literals looks exactly like a correct one. Deriving from the database's enum also guarantees a filter value is a legal column value, and means a new event type cannot leave the filter behind | Retype the union in Zod (what was tried — silently wrong); accept any string and filter loosely (an unknown type returns an empty feed that looks like a quiet platform) |
+| 156 | 2026-12-17 | LLD | Leads are restricted by **both** an endpoint role check and the RLS policy, and the policy is verified as `continuum_app` rather than the owning role | Personal data with no facility to scope it to deserves the second lock. Checking the policy as the table's owner is worthless, since the owner is exempt (ENABLE, not FORCE) — it sees every row and looks like a failure, the mirror of a check that sets no identity and looks like a success | Role check only (one deleted line exposes the table); policy only (an empty list instead of a clear 403) |
 
 ---
 
@@ -1589,6 +1673,8 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A rule expressed twice is a rule that is true at most once.** "Completed" was defined in SQL by B3 and in TypeScript by B4.7. Neither was wrong; they simply agreed on every row anybody had looked at. The copy does not announce itself — it looks like an ordinary `WHERE` clause, and the disagreement surfaces only once real content changes, in front of a client, as two screens that contradict each other with no bug to find in either. **When adding a number to a dashboard, go and read how the number below it is counted.** |
+| 2026-12-17 | **A test for a consistency fix must manufacture the inconsistency.** "Both dashboards agree" is true on a fresh seed whatever the code does, so asserting it proves nothing. The check has to build the state where the old code would have been wrong — here, emptying a knowledge check so the stored status falls behind the derived one — and only then compare. The same applies to any fix for something that happens rarely: if the test passes against the broken version, it is not a test of the fix. |
 | 2026-12-17 | **A role check belongs at the endpoint whether or not today's data would leak.** `getLearnerReport` shipped its first run with no admin check: a learner could read their own record through an administrator's endpoint. Nothing leaked — the record was theirs — so it would have been easy to argue it did not matter. It matters because the reasoning "this is safe" was about *the data the endpoint happens to return today*, and that changes. The guard encodes who the endpoint is **for**, which is a stabler fact than what it currently contains. |
 | 2026-12-17 | **A rule derived from one case is not yet a rule.** 404-instead-of-403 was decided for playback, where the path names a module. Applied blindly to a collection it would have told an administrator that their own training list does not exist. The rule is not "always 404" but "do not confirm which records exist" — and only a request that *names* a record can confirm anything. **When reusing a decision, carry its reason across, not its outcome.** |
 | 2026-12-17 | **A unique constraint forbids; a lock counts.** Most rules in this API are enforced by something the database refuses outright — one response per checkpoint, one email per user. The attempt limit looked the same and is not: attempts are *meant* to pile up, so there is nothing to forbid, and "at most three" can only be checked by counting what is already there. A count without a lock is a race by construction, however careful the code around it looks. **Ask of every rule: can the database refuse this, or must something count it? Only the second kind needs `FOR UPDATE`** — and the first kind should never be given one. |
