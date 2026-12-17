@@ -221,3 +221,17 @@ export const assignSchema = z.object({
 export const checkpointAnswerSchema = z.object({
   optionId: z.string().trim().min(1, "Choose an answer."),
 });
+
+/**
+ * Where the learner is in the video (B4.5).
+ *
+ * Deliberately permissive: a position past the end, or a `furthestSec` behind what the server
+ * already knows, is not a malformed request — it is a claim the service will quietly correct.
+ * Rejecting it would turn an ordinary rounding difference into an error on an endpoint the
+ * player calls every few seconds.
+ */
+export const progressUpdateSchema = z.object({
+  positionSec: z.coerce.number().finite(),
+  furthestSec: z.coerce.number().finite(),
+  videoCompleted: z.boolean().optional(),
+});

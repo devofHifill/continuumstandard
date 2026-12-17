@@ -49,6 +49,33 @@ export function deriveStatus(
   return "IN_PROGRESS";
 }
 
+/**
+ * How close to the end counts as "watched it" (B4.5).
+ *
+ * The mock takes the player's word for `videoCompleted`. The server cannot: the flag arrives
+ * in a request body, and a request body is a claim, not a fact — anyone can post
+ * `{"videoCompleted": true}` ten seconds in. So the server checks it against the furthest point
+ * the learner actually reached, which the same endpoint has been recording all along.
+ *
+ * It cannot demand the exact last second either. A media element may fire `ended` a fraction
+ * early, HLS segments round, and `durationSec` is stored as a whole number while the browser
+ * reports a float. So: the last 2% of the video, or its last ten seconds, whichever is the more
+ * generous — which makes short videos forgiving in seconds and long ones forgiving in
+ * proportion. For a 635-second scenario that is the final 12.7 seconds; for a 60-second clip,
+ * the final 10.
+ *
+ * Shared rather than server-only so the player can grey out its own "finish" affordance by the
+ * same number, instead of two definitions of "the end" drifting apart.
+ */
+export const VIDEO_COMPLETE_TOLERANCE_SEC = 10;
+export const VIDEO_COMPLETE_FRACTION = 0.98;
+
+export function hasWatchedToEnd(furthestSec: number, durationSec: number): boolean {
+  if (!Number.isFinite(furthestSec) || !Number.isFinite(durationSec) || durationSec <= 0) return false;
+  const threshold = Math.min(durationSec - VIDEO_COMPLETE_TOLERANCE_SEC, durationSec * VIDEO_COMPLETE_FRACTION);
+  return furthestSec >= Math.max(0, threshold);
+}
+
 export type NextStep = "START" | "CONTINUE_VIDEO" | "TAKE_ASSESSMENT" | "LOCKED_OUT" | "REVIEW";
 
 /** What the learner's main button should do for a module. */

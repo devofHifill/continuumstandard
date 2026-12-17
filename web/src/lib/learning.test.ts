@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { KnowledgeAssessment } from "@/lib/types";
-import { attemptsRemaining, deriveStatus, nextStep, scoreAttempt } from "./learning";
+import { attemptsRemaining, deriveStatus, hasWatchedToEnd, nextStep, scoreAttempt } from "./learning";
 
 const assessment: KnowledgeAssessment = {
   id: "a",
@@ -71,5 +71,50 @@ describe("nextStep", () => {
   });
   it("locks out when no attempts remain", () => {
     expect(nextStep({ ...base, status: "IN_PROGRESS", videoCompleted: true, attemptsRemaining: 0 })).toBe("LOCKED_OUT");
+  });
+});
+
+/**
+ * What counts as having watched the video (B4.5).
+ *
+ * The mock believes the player's `videoCompleted` flag. The server cannot: the flag arrives in
+ * a request body, so anyone can post it ten seconds in. It is checked against the furthest
+ * point the learner actually reached — which means the threshold has to be forgiving enough for
+ * honest players and tight enough to be worth checking.
+ */
+describe("hasWatchedToEnd", () => {
+  const SCENARIO = 635; // the seeded scenario's length, in seconds
+
+  it("accepts the real end of the video", () => {
+    expect(hasWatchedToEnd(SCENARIO, SCENARIO)).toBe(true);
+    // Players report a float against a whole-number column, and HLS segments round.
+    expect(hasWatchedToEnd(SCENARIO - 1, SCENARIO)).toBe(true);
+  });
+
+  it("refuses a claim from the middle of the video", () => {
+    expect(hasWatchedToEnd(10, SCENARIO)).toBe(false);
+    expect(hasWatchedToEnd(SCENARIO / 2, SCENARIO)).toBe(false);
+    // 95% through a ten-minute scenario is still half a minute of unwatched content.
+    expect(hasWatchedToEnd(603, SCENARIO)).toBe(false);
+  });
+
+  it("is forgiving in proportion for a long video and in seconds for a short one", () => {
+    // 2% of 635s is 12.7s, which is more generous than a flat ten seconds.
+    expect(hasWatchedToEnd(623, SCENARIO)).toBe(true);
+    expect(hasWatchedToEnd(622, SCENARIO)).toBe(false);
+    // 2% of 60s is 1.2s, which is harsher than ten seconds, so the ten seconds win.
+    expect(hasWatchedToEnd(50, 60)).toBe(true);
+    expect(hasWatchedToEnd(49, 60)).toBe(false);
+  });
+
+  it("treats a video shorter than the tolerance as always finishable", () => {
+    expect(hasWatchedToEnd(0, 5)).toBe(true);
+  });
+
+  it("refuses nonsense rather than guessing", () => {
+    expect(hasWatchedToEnd(100, 0)).toBe(false);
+    expect(hasWatchedToEnd(Number.NaN, SCENARIO)).toBe(false);
+    expect(hasWatchedToEnd(Number.POSITIVE_INFINITY, SCENARIO)).toBe(false);
+    expect(hasWatchedToEnd(SCENARIO, Number.NaN)).toBe(false);
   });
 });

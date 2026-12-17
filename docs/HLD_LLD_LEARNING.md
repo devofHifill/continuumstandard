@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) and the scenario player (B4.4, §5.20). Still **📐 Planned**: progress and scoring (B4.5–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) and the scenario player with progress (B4.4–B4.5, §§5.20–5.21). Still **📐 Planned**: scoring and the learner's own views (B4.6–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, and the scenario player (B4.4): see §5.20. Progress, scoring and the learner's own endpoints (B4.5–B4.8) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, and progress (B4.5): see §5.21. Scoring and the learner's own endpoints (B4.6–B4.8) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1092,6 +1092,55 @@ there is no playback of that module *for this caller*, which is what "not found"
 
 ---
 
+
+### 5.21 Trusting the client, and not (B4.5) 🛠 Built
+
+One endpoint, `PUT /me/training/:moduleId/progress`, called every few seconds while a learner
+watches. Everything about it follows from a single sentence worth memorising:
+
+> **A request body is a claim, not a record.**
+
+It came from a browser the learner controls. They can edit it, replay it, or write it by hand.
+So the endpoint takes the claim, decides what is actually true, and returns *what it stored* —
+which may be less than what was asked for.
+
+| The client says | The server stores | Why |
+|---|---|---|
+| `furthestSec: 5` when 90 is on record | 90 | It is what stops seeking past unwatched content (D4). A guard that a request can lower guards nothing |
+| `positionSec: 99999` | the video's length | Past the end is a bug or a probe; the end is the honest value |
+| `positionSec: 120, furthestSec: 0` | furthest becomes 120 | You cannot be at 2:00 without having reached 2:00 |
+| `videoCompleted: true` at 0:10 | `false` | Checked against how far they actually got |
+
+**The third row is the interesting one.** The database insists that the resume point is never
+ahead of the furthest point reached. Two ways to satisfy that: pull the position *down* to the
+furthest point, or push the furthest point *up* to the position. They are both "valid", and one
+of them silently rewinds the learner's resume point by minutes. The constraint told me the two
+numbers were related; it could not tell me which way to resolve it. **A constraint says what
+must be true, never what to do about it** — that part is a product decision every time.
+
+**The fourth row needed a number.** "Near the end" cannot be the exact last second: a media
+element may fire `ended` a fraction early, HLS segments round, and the duration is stored as a
+whole number while the browser reports a float. It also cannot be generous enough to be
+meaningless. The answer is the last 2% *or* the last ten seconds, whichever is more generous —
+so a ten-minute scenario forgives twelve seconds and a one-minute clip forgives ten. It lives in
+`lib/learning.ts`, next to the other shared rules, so the player can grey out its own "finish"
+affordance by the same number instead of inventing a second definition of "the end".
+
+And a premature claim is **ignored, not rejected**. A 422 here would turn an honest early
+`ended` event into an error on an endpoint the player calls every few seconds. The response
+simply says `videoCompleted: false`, and the client can see its claim did not take.
+
+**A contradiction worth not papering over.** Two shared rules disagree about whether a module
+may exist without a knowledge check: `publishProblems` refuses to publish one, while
+`deriveStatus` has a branch completing exactly that. Both are honoured as written, so the only
+route to that branch is publishing *with* questions and deleting them afterwards — which leaves
+an ACTIVE module in breach of its own publish rules. Both are client-facing rules shared with
+the frontend, so picking one would be a scope change wearing a bug fix's clothes. It is written
+down as an open question (ROADMAP Q7) and the code handles both. **When two specifications
+conflict, the job is to surface it, not to quietly choose.**
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1368,6 +1417,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 139 | 2026-12-17 | LLD | "First answer wins" is enforced by `ON CONFLICT DO NOTHING` on `(user_id, checkpoint_id)`, and the insert is written to **accept losing** | Two tabs both pass any pre-check the application could make. With only a pre-check the second insert raises and the learner is shown an error for something that is not a problem; letting the constraint decide means the loser simply reads the winning answer and returns it with `alreadyAnswered: true`. Verified with four simultaneous requests | Pre-check then insert (an error under concurrency); catch the unique violation and re-read (works, but makes the normal path go through an exception) |
 | 140 | 2026-12-17 | HLD | Playback answers **404 to an administrator**, not 403 — the deliberate exception to №127 | The question is what the refusal reveals. A 403 on the content list tells an admin nothing they did not know about their own role; a 403 on playback of a *named* module would confirm that module exists, and the id is in the URL. Here the safe answer and the true one agree: there is no playback of it for this caller | 403 for consistency with №127 (turns the player URL into a way to enumerate content); 403 for admins and 404 for learners (two rules for one endpoint, and the difference itself is informative) |
 | 141 | 2026-12-17 | LLD | A learner with no progress row gets a **synthesised** NOT_STARTED; opening the player writes nothing | A GET that writes is a GET that cannot be retried, cached or safely prefetched, and "has this learner started?" should mean they pressed play, not that a page loaded. The row appears on the first real progress save (B4.5) | Create the row on first playback (a read with a side effect, and every assigned learner counts as started); return no progress and let the client default (every client then reimplements the same shape) |
+| 142 | 2026-12-17 | LLD | When position and furthest-point disagree, **raise the furthest point** rather than lowering the position | The database requires `last_position <= furthest`; it does not say which number to move. Lowering the position silently rewinds the learner's resume point by minutes, while raising the furthest point states something already true — they were at that moment of the video | Clamp the position down (loses their place); reject the request (an ordinary rounding difference becomes an error on an endpoint called every few seconds) |
+| 143 | 2026-12-17 | HLD | `videoCompleted` is accepted only within the last 2% or ten seconds of the video, whichever is more generous, and a premature claim is **ignored rather than rejected** | The flag arrives in a request body, so it is a claim: anyone can post it ten seconds in. It cannot demand the exact last second either — `ended` can fire early, HLS rounds, and the duration is a whole number against the browser's float. Two bounds because the right tolerance for a ten-minute scenario is proportional and for a one-minute clip is absolute. Ignoring rather than refusing keeps an honest early `ended` from becoming an error | Trust the flag (the mock — completion becomes self-service); demand the exact end (honest players get stuck one second short); 422 on a premature claim (noisy, and the client cannot do anything about it) |
+| 144 | 2026-12-17 | LLD | `completedAt` is kept from the **first** completion; rewatching does not refresh it, and never un-completes a module | A date in a report should say when the learner finished, not when they last opened it. The database makes COMPLETED and `completedAt` the same state, so this is also what keeps the pair honest | Refresh on every save while complete (the report drifts); clear it on rewatch (a finished module becomes unfinished because somebody looked at it again) |
+| 145 | 2026-12-17 | LLD | MODULE_STARTED and MODULE_COMPLETED are written **on the transition only**, inside the save's own transaction | The endpoint is called every few seconds; an event per save would bury the feed. Writing them in the same transaction is what stops a feed that claims a completion the data does not record. Also fixes the mock, which logged completion only when a knowledge check was passed, so modules without one finished in silence | Log every save and filter when reading (the feed becomes a log); log afterwards in its own transaction (an event can outlive a rolled-back save) |
 
 ---
 
@@ -1375,6 +1428,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A constraint tells you two numbers are related, never which one to move.** `learner_progress` requires the resume point to be at or behind the furthest point reached. A client that reports `position: 120, furthest: 0` violates it, and there are two valid repairs: pull the position back to 0, or push the furthest point up to 120. Both satisfy the database; one of them silently rewinds the learner by two minutes. The constraint is silent on which is right, because that is a question about *what the data means* — and here the meaning settles it, since being at 2:00 is itself proof of having reached 2:00. **Treat a check constraint as a question to answer, not an answer.** |
 | 2026-12-17 | **`grep` is not a scope test.** Checking that one learner's playback bundle does not contain another's answers, the obvious assertion was that the body must not contain `cp-intake-1-opt-b`. It failed — and the code was right. That id is in *every* learner's bundle, because it is one of the buttons the player has to draw; an option id and an answer are different things that happen to share a string. A substring search over JSON cannot tell a field's *identity* from its *value*, which is precisely what scoping is about. The replacement parses the response and asks the real question: does every row in `responses` belong to the caller? **When asserting about structure, parse the structure** — and a passing substring check is no better than a failing one, since the id would be present either way. |
 | 2026-12-17 | **A test that cannot fail is not evidence.** Checking the new content policies, the first script set the caller's identity with `SET LOCAL` outside a transaction, where it silently does nothing. Postgres warned, the Facility Admin's UPDATE reported `UPDATE 0`, and that is precisely what a working policy looks like — so it read as a pass. Nobody had an identity at all; *everything* was refused, including the Super Admin's write, which should have been the tell. The rewrite asserts the identity first (`app.current_role_name()` → `FACILITY_ADMIN`) and only then the refusal. **Before believing a negative result, prove the positive one in the same breath:** show the thing is allowed for someone, or the refusal means nothing. |
 | 2026-12-17 | **When a test fails, the test is a suspect too.** The first end-to-end run came back 57/62, and four of the five failures were my own wrong expectations: the sample draft module is complete and merely unpublished (a DRAFT is not an incomplete module), and both of the sample module's decision points had been answered, not one. Only the fifth was real. Ten minutes of hand-written SQL separated them. The temptation after a red run is to start changing code; the cheaper first move is to ask what the right answer actually is — **fixing code to satisfy a wrong assertion is how a correct system is broken.** |

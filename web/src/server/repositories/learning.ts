@@ -1,11 +1,14 @@
 import "server-only";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { CheckpointOption, CheckpointResponse, DecisionCheckpoint, LearnerProgress } from "@/lib/types";
 import type { Tx } from "../db/context";
 import {
+  assessmentAttempts,
+  assessmentQuestions,
   checkpointOptions,
   checkpointResponses,
   decisionCheckpoints,
+  knowledgeAssessments,
   learnerProgress,
   scenarioVideos,
 } from "../db/schema";
@@ -174,4 +177,86 @@ export async function findProgress(
     updatedAt: row.updatedAt.toISOString(),
     completedAt: row.completedAt?.toISOString(),
   };
+}
+
+// ── Progress (B4.5) ───────────────────────────────────────
+
+export interface ProgressValues {
+  status: "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
+  lastPositionSec: number;
+  furthestSec: number;
+  videoCompleted: boolean;
+  completedAt: Date | null;
+}
+
+/**
+ * Write this learner's progress for this module, creating the row if it is their first save.
+ *
+ * The primary key is the pair (there is no surrogate id), so this is a plain upsert. The
+ * caller computes the values; the database still has the final say, through three checks it
+ * will not let any of this violate: positions are not negative, the resume point is never
+ * ahead of the furthest point reached, and COMPLETED is exactly the state that carries a
+ * `completedAt`.
+ */
+export async function upsertProgress(
+  tx: Tx,
+  key: { userId: string; moduleId: string; facilityId: string },
+  values: ProgressValues,
+): Promise<LearnerProgress> {
+  const rows = await tx
+    .insert(learnerProgress)
+    .values({ ...key, ...values, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [learnerProgress.userId, learnerProgress.moduleId],
+      set: { ...values, updatedAt: new Date() },
+    })
+    .returning();
+  if (rows.length !== 1) {
+    throw new Error(
+      `Saving progress for ${key.userId} on ${key.moduleId} affected ${rows.length} rows; a row-level security policy is refusing it.`,
+    );
+  }
+  const row = rows[0];
+  return {
+    userId: row.userId,
+    moduleId: row.moduleId,
+    status: row.status,
+    lastPositionSec: row.lastPositionSec,
+    furthestSec: row.furthestSec,
+    videoCompleted: row.videoCompleted,
+    updatedAt: row.updatedAt.toISOString(),
+    completedAt: row.completedAt?.toISOString(),
+  };
+}
+
+/**
+ * Does this module have a knowledge check with questions in it?
+ *
+ * An assessment row with no questions does not count: a learner cannot pass what has nothing
+ * to answer, so treating it as a gate would leave the module permanently incomplete.
+ */
+export async function hasQuestions(tx: Tx, moduleId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ n: sql<number>`count(${assessmentQuestions.id})` })
+    .from(knowledgeAssessments)
+    .innerJoin(assessmentQuestions, eq(assessmentQuestions.assessmentId, knowledgeAssessments.id))
+    .where(eq(knowledgeAssessments.moduleId, moduleId));
+  return Number(row?.n ?? 0) > 0;
+}
+
+/** Has this learner already passed this module's knowledge check? */
+export async function hasPassedAssessment(tx: Tx, userId: string, moduleId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: assessmentAttempts.id })
+    .from(assessmentAttempts)
+    .innerJoin(knowledgeAssessments, eq(knowledgeAssessments.id, assessmentAttempts.assessmentId))
+    .where(
+      and(
+        eq(assessmentAttempts.userId, userId),
+        eq(knowledgeAssessments.moduleId, moduleId),
+        eq(assessmentAttempts.passed, true),
+      ),
+    )
+    .limit(1);
+  return !!row;
 }
