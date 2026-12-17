@@ -3,8 +3,10 @@ import {
   appEnvSchema,
   dbEnvSchema,
   describeEnvError,
+  mediaEnvSchema,
   type AppEnv,
   type DbEnv,
+  type MediaEnv,
 } from "./env.schema";
 
 /**
@@ -24,7 +26,7 @@ import {
  * go through `src/lib/publicEnv.ts` and a `NEXT_PUBLIC_` variable.
  */
 
-export type { AppEnv, DbEnv };
+export type { AppEnv, DbEnv, MediaEnv };
 
 let appCache: AppEnv | null = null;
 let dbCache: DbEnv | null = null;
@@ -45,4 +47,34 @@ export function dbEnv(): DbEnv {
   if (!parsed.success) throw new Error(describeEnvError("database", parsed.error));
   dbCache = parsed.data;
   return dbCache;
+}
+
+let mediaCache: MediaEnv | undefined;
+
+/**
+ * Video-hosting settings (B5). Every value is optional, so this never throws for a missing key.
+ */
+export function mediaEnv(): MediaEnv {
+  if (mediaCache) return mediaCache;
+  const parsed = mediaEnvSchema.safeParse(process.env);
+  if (!parsed.success) throw new Error(describeEnvError("media", parsed.error));
+  mediaCache = parsed.data;
+  return mediaCache;
+}
+
+/**
+ * The Mux signing key, or null when this deployment has none.
+ *
+ * Both halves are needed or neither is usable, so a deployment with one and not the other is a
+ * configuration mistake worth naming rather than a quiet fallback to "unsigned".
+ */
+export function muxSigningKey(): { keyId: string; privateKey: string } | null {
+  const { MUX_SIGNING_KEY_ID: keyId, MUX_SIGNING_PRIVATE_KEY: privateKey } = mediaEnv();
+  if (!keyId && !privateKey) return null;
+  if (!keyId || !privateKey) {
+    throw new Error(
+      "Mux signing is half-configured: MUX_SIGNING_KEY_ID and MUX_SIGNING_PRIVATE_KEY must be set together.",
+    );
+  }
+  return { keyId, privateKey };
 }

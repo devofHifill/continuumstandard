@@ -57,8 +57,26 @@ export const scenarioVideos = pgTable(
     moduleId: text()
       .notNull()
       .references(() => trainingModules.id, { onDelete: "cascade" }),
-    /** HLS (.m3u8) or MP4. Becomes a Mux playback URL in B5. */
-    sourceUrl: text().notNull(),
+    /**
+     * Where the video is, when it is **not** held by Mux: an HLS (.m3u8) or MP4 URL.
+     *
+     * Nullable since B5.3. A video is now playable by one of two routes — a URL we were given,
+     * or a Mux playback id we sign at read time — and the check constraint below insists on at
+     * least one of them, so a row can never exist that nothing can play.
+     */
+    sourceUrl: text(),
+    /**
+     * Mux's id for the stored asset (BD7). Used to ask Mux about the video — its duration
+     * (B5.2), its captions (B5.4) — and to delete it. Never sent to a browser: it is the
+     * handle on the asset itself, not on permission to watch it.
+     */
+    muxAssetId: text(),
+    /**
+     * Mux's id for *playing* the asset. The browser does receive this, inside a signed URL
+     * that expires; on its own it plays nothing, because the asset's playback policy is
+     * signed rather than public.
+     */
+    muxPlaybackId: text(),
     posterUrl: text(),
     /** WebVTT captions; the player shows a CC toggle when one exists (F7.3). */
     captionsUrl: text(),
@@ -67,6 +85,13 @@ export const scenarioVideos = pgTable(
   (t) => [
     uniqueIndex("scenario_videos_module_unique").on(t.moduleId),
     check("scenario_videos_duration_positive", sql`${t.durationSec} > 0`),
+    // A video row that holds neither a URL nor a playback id is a module with an unplayable
+    // scenario: the editor would save happily and a learner would meet a blank player. The
+    // database refuses it instead.
+    check(
+      "scenario_videos_playable",
+      sql`${t.sourceUrl} IS NOT NULL OR ${t.muxPlaybackId} IS NOT NULL`,
+    ),
   ],
 );
 

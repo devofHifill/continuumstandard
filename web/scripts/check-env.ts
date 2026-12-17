@@ -7,7 +7,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { loadEnvConfig } from "@next/env";
-import { appEnvSchema, dbEnvSchema, describeEnvError } from "../src/server/env.schema";
+import { appEnvSchema, dbEnvSchema, describeEnvError, mediaEnvSchema } from "../src/server/env.schema";
 
 // fileURLToPath, not URL.pathname: on Windows the latter yields "/D:/..." which fs rejects.
 const projectDir = fileURLToPath(new URL("..", import.meta.url));
@@ -21,19 +21,39 @@ let failed = false;
 for (const [what, schema] of [
   ["server", appEnvSchema],
   ["database", dbEnvSchema],
+  ["video hosting", mediaEnvSchema],
 ] as const) {
   const parsed = schema.safeParse(process.env);
   if (parsed.success) {
     console.log(`✓ ${what} environment is valid`);
     for (const [key, value] of Object.entries(parsed.data)) {
-      // Never print a connection string: it carries the password.
-      const shown = key === "DATABASE_URL" ? redact(String(value)) : String(value);
-      console.log(`    ${key} = ${shown}`);
+      console.log(`    ${key} = ${show(key, value)}`);
+    }
+    if (what === "video hosting") {
+      const configured = Boolean(process.env.MUX_SIGNING_KEY_ID && process.env.MUX_SIGNING_PRIVATE_KEY);
+      console.log(
+        configured
+          ? "    \u2192 Mux signing is configured: videos held by Mux will play."
+          : "    \u2192 No Mux signing key: only videos with a direct link will play (fine for local work).",
+      );
     }
   } else {
     failed = true;
     console.error(`✗ ${describeEnvError(what, parsed.error)}`);
   }
+}
+
+/**
+ * What is safe to print.
+ *
+ * A connection string carries a password and a signing key *is* the secret, so neither is
+ * echoed. The point of this script is to say whether a value is present and well-formed, which
+ * never requires showing it — and a terminal's scrollback outlives the command.
+ */
+function show(key: string, value: unknown): string {
+  if (key === "DATABASE_URL") return redact(String(value));
+  if (key === "MUX_SIGNING_PRIVATE_KEY") return `set (${String(value).length} characters, not shown)`;
+  return String(value);
 }
 
 /** postgresql://user:secret@host:5432/db  →  postgresql://user:***@host:5432/db */

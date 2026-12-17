@@ -87,3 +87,42 @@ export function describeEnvError(what: string, error: z.ZodError): string {
     "Copy .env.example to .env.local and fill in the blanks — see docs/ENVIRONMENTS.md."
   );
 }
+
+/**
+ * Video hosting (B5, decision BD7).
+ *
+ * **Every field is optional, and that is the design.** Local development, the client preview and
+ * the whole test suite run on the seed's plain HLS files, which need no account at all. Making
+ * these required would mean nobody could start the app without a Mux subscription — and a Mux
+ * asset only appears once someone uploads one through the editor.
+ *
+ * The cost of optional is that a missing key becomes a runtime failure instead of a startup one,
+ * so `toPlayableVideo` raises a NETWORK error naming the missing configuration rather than
+ * letting a learner watch a spinner. `check:env` reports which half of video hosting is set up.
+ */
+export const mediaEnvSchema = z.object({
+  /**
+   * The **signing** key's id. Mux keeps these separate from API tokens: an API token manages
+   * assets, a signing key proves to Mux's edge that a particular viewer may watch. Using one
+   * where the other belongs is the usual first mistake.
+   */
+  MUX_SIGNING_KEY_ID: z.string().trim().min(1).optional(),
+
+  /**
+   * The signing private key: a PEM, or the base64 of a PEM, exactly as Mux gives it. Mux shows
+   * it once, when the key is created.
+   */
+  MUX_SIGNING_PRIVATE_KEY: z.string().trim().min(1).optional(),
+
+  /**
+   * How long past a video's own length a playback token stays valid, in seconds.
+   *
+   * Mux requires the expiry to be beyond now plus the duration, or later segments fail to load,
+   * so this is slack on top of the video's length rather than the lifetime itself. It is in the
+   * environment because the right answer depends on how people actually watch: a short training
+   * clip and a ninety-minute session want different margins.
+   */
+  MUX_PLAYBACK_SLACK_SEC: z.coerce.number().int().positive().max(24 * 60 * 60).default(2 * 60 * 60),
+});
+
+export type MediaEnv = z.infer<typeof mediaEnvSchema>;

@@ -1,13 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
-import type {
-  AssessmentQuestion,
-  DecisionCheckpoint,
-  KnowledgeAssessment,
-  ModuleStatus,
-  ScenarioVideo,
-  TrainingModule,
-} from "@/lib/types";
+import type { AssessmentQuestion, DecisionCheckpoint, KnowledgeAssessment, ModuleStatus, TrainingModule } from "@/lib/types";
 import type { ModuleRow } from "@/lib/data/service";
 import type { Tx } from "../db/context";
 import {
@@ -57,11 +50,35 @@ export function toModule(row: typeof trainingModules.$inferSelect): TrainingModu
   };
 }
 
-function toVideo(row: typeof scenarioVideos.$inferSelect): ScenarioVideo {
+/**
+ * A video as it is **stored**, which since B5.3 is not the same as a video as it is **played**.
+ *
+ * `ScenarioVideo.sourceUrl` is what a browser loads, and for a Mux asset that string does not
+ * exist until somebody signs a token for it — which needs a private key and a decision about
+ * who is watching and for how long. Neither belongs in a repository, so this layer stops at
+ * handing back the two possible addresses and lets a service resolve them (`media/playable.ts`).
+ *
+ * The honest shape of the thing is the point: a nullable `sourceUrl` beside a nullable playback
+ * id reads as unfinished, and it *is* unfinished until the service finishes it.
+ */
+export interface StoredVideo {
+  id: string;
+  moduleId: string;
+  sourceUrl: string | null;
+  muxAssetId: string | null;
+  muxPlaybackId: string | null;
+  posterUrl?: string;
+  captionsUrl?: string;
+  durationSec: number;
+}
+
+function toVideo(row: typeof scenarioVideos.$inferSelect): StoredVideo {
   return {
     id: row.id,
     moduleId: row.moduleId,
     sourceUrl: row.sourceUrl,
+    muxAssetId: row.muxAssetId,
+    muxPlaybackId: row.muxPlaybackId,
     // `undefined`, not null: `ScenarioVideo` declares these optional and the mock omits them.
     posterUrl: row.posterUrl ?? undefined,
     captionsUrl: row.captionsUrl ?? undefined,
@@ -129,7 +146,7 @@ export async function listModuleRows(tx: Tx): Promise<ModuleRow[]> {
   }));
 }
 
-export async function findVideo(tx: Tx, moduleId: string): Promise<ScenarioVideo | undefined> {
+export async function findVideo(tx: Tx, moduleId: string): Promise<StoredVideo | undefined> {
   const [row] = await tx
     .select()
     .from(scenarioVideos)
@@ -311,14 +328,16 @@ export async function setModuleStatusRow(tx: Tx, id: string, status: ModuleStatu
 }
 
 export interface VideoValues {
-  sourceUrl: string;
+  sourceUrl: string | null;
+  muxAssetId: string | null;
+  muxPlaybackId: string | null;
   posterUrl: string | null;
   captionsUrl: string | null;
   durationSec: number;
 }
 
 /** One video per module, so this is an upsert on `scenario_videos_module_unique`. */
-export async function upsertVideo(tx: Tx, moduleId: string, id: string, values: VideoValues): Promise<ScenarioVideo> {
+export async function upsertVideo(tx: Tx, moduleId: string, id: string, values: VideoValues): Promise<StoredVideo> {
   const rows = await tx
     .insert(scenarioVideos)
     .values({ id, moduleId, ...values })

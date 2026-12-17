@@ -79,5 +79,9 @@ describe("isSafeMediaUrl", () => {
     expect(isSafeMediaUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeMediaUrl("data:text/html,hi")).toBe(false);
     expect(isSafeMediaUrl("//evil.test/x")).toBe(false);
+    // Tightened while testing B5.3. Every message quoting this rule promises https://, and an
+    // http:// video would be blocked as mixed content on an https:// page — so it was accepting
+    // a value that could never play.
+    expect(isSafeMediaUrl("http://stream.test/a.m3u8")).toBe(false);
   });
 });
