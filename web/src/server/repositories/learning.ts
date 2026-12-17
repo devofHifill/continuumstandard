@@ -1,0 +1,177 @@
+import "server-only";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import type { CheckpointOption, CheckpointResponse, DecisionCheckpoint, LearnerProgress } from "@/lib/types";
+import type { Tx } from "../db/context";
+import {
+  checkpointOptions,
+  checkpointResponses,
+  decisionCheckpoints,
+  learnerProgress,
+  scenarioVideos,
+} from "../db/schema";
+
+/**
+ * What a learner is doing inside a module (B4.4) — their decisions and where they are in the
+ * video.
+ *
+ * These tables are facility-owned, so row-level security already limits them to the caller's
+ * facility; the queries also filter by `userId`, because a learner may only ever see their own
+ * record and "their facility" is not the same thing as "them".
+ */
+
+/**
+ * The decision points for playback, **without the feedback**.
+ *
+ * The handover asked for this (§2): the mock hands the player every rationale up front, which
+ * is harmless in a demo and wrong in a product — the feedback for a decision is the reward for
+ * making it, and anything sent to the browser has been published whether or not the screen
+ * draws it. The rationales come back from `POST /me/checkpoints/:id/response` instead.
+ *
+ * Note what is *not* secret here: which options exist, and their labels. The player has to
+ * draw the buttons.
+ */
+export async function listCheckpointsForPlayback(tx: Tx, videoId: string): Promise<DecisionCheckpoint[]> {
+  const cps = await tx
+    .select({
+      id: decisionCheckpoints.id,
+      videoId: decisionCheckpoints.videoId,
+      timestampSec: decisionCheckpoints.timestampSec,
+      prompt: decisionCheckpoints.prompt,
+      sortOrder: decisionCheckpoints.sortOrder,
+      // generalRationale is deliberately absent.
+    })
+    .from(decisionCheckpoints)
+    .where(eq(decisionCheckpoints.videoId, videoId))
+    .orderBy(asc(decisionCheckpoints.timestampSec));
+  if (cps.length === 0) return [];
+
+  const opts = await tx
+    .select({
+      id: checkpointOptions.id,
+      checkpointId: checkpointOptions.checkpointId,
+      label: checkpointOptions.label,
+      // rationale is deliberately absent.
+    })
+    .from(checkpointOptions)
+    .where(inArray(checkpointOptions.checkpointId, cps.map((c) => c.id)))
+    .orderBy(asc(checkpointOptions.sortOrder));
+
+  return cps.map((c) => ({
+    ...c,
+    options: opts.filter((o) => o.checkpointId === c.id).map(({ id, label }) => ({ id, label })),
+  }));
+}
+
+/** One decision point with its options and feedback — for answering, where feedback is due. */
+export async function findCheckpointForAnswer(tx: Tx, checkpointId: string) {
+  const [row] = await tx
+    .select({
+      id: decisionCheckpoints.id,
+      videoId: decisionCheckpoints.videoId,
+      generalRationale: decisionCheckpoints.generalRationale,
+      moduleId: scenarioVideos.moduleId,
+    })
+    .from(decisionCheckpoints)
+    .innerJoin(scenarioVideos, eq(scenarioVideos.id, decisionCheckpoints.videoId))
+    .where(eq(decisionCheckpoints.id, checkpointId))
+    .limit(1);
+  if (!row) return undefined;
+
+  const options = await tx
+    .select({ id: checkpointOptions.id, label: checkpointOptions.label, rationale: checkpointOptions.rationale })
+    .from(checkpointOptions)
+    .where(eq(checkpointOptions.checkpointId, checkpointId))
+    .orderBy(asc(checkpointOptions.sortOrder));
+
+  return {
+    ...row,
+    generalRationale: row.generalRationale ?? undefined,
+    options: options.map<CheckpointOption>((o) => ({
+      id: o.id,
+      label: o.label,
+      rationale: o.rationale ?? undefined,
+    })),
+  };
+}
+
+function toResponse(row: typeof checkpointResponses.$inferSelect): CheckpointResponse {
+  return {
+    id: row.id,
+    userId: row.userId,
+    checkpointId: row.checkpointId,
+    optionId: row.optionId,
+    answeredAt: row.answeredAt.toISOString(),
+  };
+}
+
+/** This learner's answers to a module's decision points. */
+export async function listResponsesForModule(
+  tx: Tx,
+  userId: string,
+  videoId: string,
+): Promise<CheckpointResponse[]> {
+  const rows = await tx
+    .select({ response: checkpointResponses })
+    .from(checkpointResponses)
+    .innerJoin(decisionCheckpoints, eq(decisionCheckpoints.id, checkpointResponses.checkpointId))
+    .where(and(eq(checkpointResponses.userId, userId), eq(decisionCheckpoints.videoId, videoId)))
+    .orderBy(asc(decisionCheckpoints.timestampSec));
+  return rows.map((r) => toResponse(r.response));
+}
+
+export async function findResponse(
+  tx: Tx,
+  userId: string,
+  checkpointId: string,
+): Promise<CheckpointResponse | undefined> {
+  const [row] = await tx
+    .select()
+    .from(checkpointResponses)
+    .where(and(eq(checkpointResponses.userId, userId), eq(checkpointResponses.checkpointId, checkpointId)))
+    .limit(1);
+  return row ? toResponse(row) : undefined;
+}
+
+/**
+ * Record an answer, or do nothing if this learner has already answered.
+ *
+ * "The first answer wins" is a rule about *concurrency* as much as about honesty: two tabs, or
+ * a double-tap on a slow connection, both pass any check the application could make first.
+ * `checkpoint_responses_user_checkpoint_unique` is what actually decides, so the insert is
+ * allowed to lose — `undefined` back means somebody else's answer got there first, and the
+ * caller reads it instead.
+ */
+export async function insertResponseIfFirst(
+  tx: Tx,
+  values: { id: string; userId: string; checkpointId: string; optionId: string; facilityId: string },
+): Promise<CheckpointResponse | undefined> {
+  const rows = await tx
+    .insert(checkpointResponses)
+    .values(values)
+    .onConflictDoNothing({ target: [checkpointResponses.userId, checkpointResponses.checkpointId] })
+    .returning();
+  return rows[0] ? toResponse(rows[0]) : undefined;
+}
+
+export async function findProgress(
+  tx: Tx,
+  userId: string,
+  moduleId: string,
+): Promise<LearnerProgress | undefined> {
+  const [row] = await tx
+    .select()
+    .from(learnerProgress)
+    .where(and(eq(learnerProgress.userId, userId), eq(learnerProgress.moduleId, moduleId)))
+    .limit(1);
+  if (!row) return undefined;
+  return {
+    userId: row.userId,
+    moduleId: row.moduleId,
+    status: row.status,
+    lastPositionSec: row.lastPositionSec,
+    furthestSec: row.furthestSec,
+    videoCompleted: row.videoCompleted,
+    updatedAt: row.updatedAt.toISOString(),
+    completedAt: row.completedAt?.toISOString(),
+  };
+}

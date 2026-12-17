@@ -17,7 +17,7 @@ Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
 | Track | Status |
 |---|---|
 | Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
-| Backend (B0–B9) | 🟨 B1–B3 done, B4 at 3/8, B0 at 5/8, **B4.4 next** — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B1–B3 done, B4 at 4/8, B0 at 5/8, **B4.5 next** — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
 
 Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
 

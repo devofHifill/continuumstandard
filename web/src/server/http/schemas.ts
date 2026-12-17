@@ -214,3 +214,10 @@ export const assignSchema = z.object({
   userIds: z.array(z.string().trim().min(1)).min(1, "Choose at least one learner.").max(500),
   moduleIds: z.array(z.string().trim().min(1)).min(1, "Choose at least one module.").max(100),
 });
+
+// ── The scenario player (B4.4) ────────────────────────────
+
+/** Which option the learner chose. Whether it belongs to the decision point is the service's. */
+export const checkpointAnswerSchema = z.object({
+  optionId: z.string().trim().min(1, "Choose an answer."),
+});

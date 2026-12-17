@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) and the content editor with assignments (B4.1–B4.3, §5.19). Still **📐 Planned**: playback, progress and scoring (B4.4–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) and the scenario player (B4.4, §5.20). Still **📐 Planned**: progress and scoring (B4.5–B4.8), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, and the content editor with assignments (B4.1–B4.3): see §5.19. Playback, progress, scoring and the learner's own endpoints (B4.4–B4.8) are still **📐 Planned**.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, and the scenario player (B4.4): see §5.20. Progress, scoring and the learner's own endpoints (B4.5–B4.8) are still **📐 Planned**.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1037,6 +1037,61 @@ hand settled it in a minute. **When a test fails, the test is a suspect too.**
 
 ---
 
+
+### 5.20 The scenario player (B4.4) 🛠 Built
+
+Two endpoints: fetch everything needed to play a module, and record a decision. Small surface,
+three ideas worth keeping.
+
+**1. What you send is what you have published.** The mock hands the player every rationale
+along with the video, and the screen simply does not draw them until the learner answers. In a
+demo that is invisible. In a product it means the feedback for every decision is sitting in the
+browser's network tab before the learner has made one.
+
+```
+mock:    GET playback  →  video + checkpoints + options + rationales
+                          (screen hides the rationales until answered)
+
+server:  GET playback  →  video + checkpoints + options
+         POST response →  the answer, its rationale, the general rationale
+```
+
+The rule generalises well beyond this feature: **the browser is not a place to keep a secret,
+and "the UI does not show it" is not a protection.** A field in a response has been given away.
+
+Holding it back is done by naming the columns in the SELECT rather than taking the whole row.
+That is deliberate and it is fragile — the next person who needs one more field may reach for
+`select()` because it is shorter, and the feedback starts shipping again with nothing to show
+for it. So the tests read *the source of that query* and fail if either feedback column
+reappears in it. Testing source text is odd; it is also the only way to assert "this column is
+not in this query", because no amount of running the function with sample data would notice.
+
+**2. "First answer wins" is a concurrency rule.** It sounds like a product rule about honesty,
+and it is one, but the interesting part is what happens with two tabs:
+
+| | Pre-check only | The unique constraint |
+|---|---|---|
+| One tab | Correct | Correct |
+| Two tabs at once | **Both pass the check**; the second insert raises, and the learner sees an error for something that is not a problem | One wins, the other reads the winner's answer and reports it |
+
+So the insert is written to be *allowed to lose* — `ON CONFLICT DO NOTHING`, and if nothing came
+back, read the answer that got there first and return that one, feedback included. Verified
+with four simultaneous requests: one `alreadyAnswered: false`, four identical options named,
+one row in the table. Same shape as assigning training (§5.19), and the same lesson: **when the
+database can decide a race, let it, and write the code to accept losing.**
+
+**3. The one place 404 beats 403 for a role.** B3 settled that a role which cannot perform an
+operation at all should get 403, because it leaks nothing the caller did not already know.
+Playback is the exception: an administrator asking to play `mod-intake` gets **404**, the same
+answer a learner gets for a module they were never given.
+
+The test is always *what does the refusal reveal?* Refusing an admin the content list reveals
+nothing — they know their own role. Refusing playback of a **named** module would confirm that
+name exists, and the URL contains a guessable id. So the honest and the safe answer coincide:
+there is no playback of that module *for this caller*, which is what "not found" says.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -1309,6 +1364,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 135 | 2026-12-17 | LLD | `assignTraining` is **idempotent through the unique constraint**, not through its own lookup | Two admins assigning the same module at the same moment both pass a pre-check; only `onConflictDoNothing` decides. The count returned is therefore what was actually created, and a pair lost to the race reads as "skipped" — which, from the admin's point of view, is exactly what happened | Pre-check and insert (double-assigns under concurrency); let the constraint raise and translate (an error for something that is not a problem) |
 | 136 | 2026-12-17 | LLD | An assignment carries the **learner's** facility, never the caller's | A Super Admin may assign across facilities, so the caller's facility is sometimes none and sometimes the wrong one. The composite foreign key `(user_id, facility_id) → users(id, facility_id)` would refuse any other answer anyway, which is the point of having it | Use the caller's facility (wrong for a Super Admin); derive it in a trigger (hides a simple fact in a hard-to-find place) |
 | 137 | 2026-12-17 | HLD | One `POST /admin/modules/:id/status` for all three states, not `/publish` and `/disable` | The rules are about the *transition*, and they are not symmetrical — publishing demands a complete module, returning to draft is refused once anyone has been assigned it, disabling is always allowed. Three endpoints would scatter one decision table across three files | A verb endpoint each (duplicated guards); PATCH on the module itself (status would travel with unrelated edits) |
+| 138 | 2026-12-17 | HLD | The playback bundle **omits all feedback**; rationales arrive with the answer | The mock sends them up front and lets the screen hide them, which publishes every rationale to the browser before a learner has decided anything. A field in a response has been given away whether or not the UI draws it. Implemented by naming columns in the SELECT, with tests that read that query's source, since no run against sample data would notice the columns coming back | Send everything and hide it in the UI (the mock's approach — feedback is in the network tab); a separate "reveal" endpoint per checkpoint (an extra round trip at the exact moment the learner is waiting) |
+| 139 | 2026-12-17 | LLD | "First answer wins" is enforced by `ON CONFLICT DO NOTHING` on `(user_id, checkpoint_id)`, and the insert is written to **accept losing** | Two tabs both pass any pre-check the application could make. With only a pre-check the second insert raises and the learner is shown an error for something that is not a problem; letting the constraint decide means the loser simply reads the winning answer and returns it with `alreadyAnswered: true`. Verified with four simultaneous requests | Pre-check then insert (an error under concurrency); catch the unique violation and re-read (works, but makes the normal path go through an exception) |
+| 140 | 2026-12-17 | HLD | Playback answers **404 to an administrator**, not 403 — the deliberate exception to №127 | The question is what the refusal reveals. A 403 on the content list tells an admin nothing they did not know about their own role; a 403 on playback of a *named* module would confirm that module exists, and the id is in the URL. Here the safe answer and the true one agree: there is no playback of it for this caller | 403 for consistency with №127 (turns the player URL into a way to enumerate content); 403 for admins and 404 for learners (two rules for one endpoint, and the difference itself is informative) |
+| 141 | 2026-12-17 | LLD | A learner with no progress row gets a **synthesised** NOT_STARTED; opening the player writes nothing | A GET that writes is a GET that cannot be retried, cached or safely prefetched, and "has this learner started?" should mean they pressed play, not that a page loaded. The row appears on the first real progress save (B4.5) | Create the row on first playback (a read with a side effect, and every assigned learner counts as started); return no progress and let the client default (every client then reimplements the same shape) |
 
 ---
 
@@ -1316,6 +1375,7 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **`grep` is not a scope test.** Checking that one learner's playback bundle does not contain another's answers, the obvious assertion was that the body must not contain `cp-intake-1-opt-b`. It failed — and the code was right. That id is in *every* learner's bundle, because it is one of the buttons the player has to draw; an option id and an answer are different things that happen to share a string. A substring search over JSON cannot tell a field's *identity* from its *value*, which is precisely what scoping is about. The replacement parses the response and asks the real question: does every row in `responses` belong to the caller? **When asserting about structure, parse the structure** — and a passing substring check is no better than a failing one, since the id would be present either way. |
 | 2026-12-17 | **A test that cannot fail is not evidence.** Checking the new content policies, the first script set the caller's identity with `SET LOCAL` outside a transaction, where it silently does nothing. Postgres warned, the Facility Admin's UPDATE reported `UPDATE 0`, and that is precisely what a working policy looks like — so it read as a pass. Nobody had an identity at all; *everything* was refused, including the Super Admin's write, which should have been the tell. The rewrite asserts the identity first (`app.current_role_name()` → `FACILITY_ADMIN`) and only then the refusal. **Before believing a negative result, prove the positive one in the same breath:** show the thing is allowed for someone, or the refusal means nothing. |
 | 2026-12-17 | **When a test fails, the test is a suspect too.** The first end-to-end run came back 57/62, and four of the five failures were my own wrong expectations: the sample draft module is complete and merely unpublished (a DRAFT is not an incomplete module), and both of the sample module's decision points had been answered, not one. Only the fifth was real. Ten minutes of hand-written SQL separated them. The temptation after a red run is to start changing code; the cheaper first move is to ask what the right answer actually is — **fixing code to satisfy a wrong assertion is how a correct system is broken.** |
 | 2026-12-17 | **A limit in a validator may be a rule in disguise.** `passPercent: min(1).max(100)` looked like input hygiene and was in fact the product rule, already written in `lib/content.ts` and already shown to the author by the editor. Because validation runs first, the schema's phrasing won and the author got "Too small: expected number to be >=1". The question that catches this: *if the product changed its mind about this number, how many files would I edit?* More than one means the rule has been copied, and copies drift in silence. |

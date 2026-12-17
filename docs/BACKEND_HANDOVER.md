@@ -49,7 +49,7 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
-**Built and verified: auth (B2), accounts & facilities (B3), and content, publishing & assignments (B4.1–B4.3)** — marked ✅ below, each
+**Built and verified: auth (B2), accounts & facilities (B3), content, publishing & assignments (B4.1–B4.3), and the scenario player (B4.4)** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
 
@@ -79,8 +79,8 @@ input rather than the message, suspect the error *type* on the server, not the n
 |---|---|---|
 | `listMyTraining` | `GET /me/training` | Assigned **and ACTIVE or DISABLED** modules only; one row per module, a view model |
 | `getMyTraining` | `GET /me/training/:moduleId` | 404 if not assigned (not 403, so it doesn't reveal that the module exists) |
-| `getPlayback` | `GET /me/training/:moduleId/playback` | Video, checkpoints, saved position. *Improvement over the mock:* the mock sends option rationales up front (they're feedback, not a key — D5); the server can hold them back until the learner answers |
-| `submitCheckpointResponse` | `POST /me/checkpoints/:id/response` | **Idempotent:** the first answer wins and a repeat returns it. Returns the feedback for the chosen option |
+| ✅ `getPlayback` | `GET /me/training/:moduleId/playback` | Video, checkpoints, saved position. **Improvement made:** rationales are *not* sent up front — they arrive with the answer. 404 for anyone who is not an assigned learner, administrators included, since a 403 on a named module would confirm it exists. A learner with no progress row gets a synthesised NOT_STARTED; nothing is written until B4.5 |
+| ✅ `submitCheckpointResponse` | `POST /me/checkpoints/:id/response` | **Idempotent:** the first answer wins and a repeat returns it, marked `alreadyAnswered`, with the feedback for the option *first* chosen. Decided by the unique constraint rather than a pre-check, so two tabs cannot both be first. An option belonging to another decision point is 422 |
 | `saveProgress` | `PUT /me/training/:moduleId/progress` | `furthestSec` only ever increases and is capped at the video length (the mock does this). *Add on the server:* accept `videoCompleted` only when `furthestSec` is near the end — the mock trusts the flag |
 | `getMyAssessment` | `GET /me/training/:moduleId/assessment` | **Never send the answer key.** Only after the video is completed, not yet passed, and attempts remain |
 | `submitAssessment` | `POST /me/training/:moduleId/assessment/attempts` | **Score on the server.** On a pass, mark the module COMPLETED. Reveal the correct answers only after a pass |
