@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25), the transactional emails (B6.2, §5.26) and the public demo form (B6.3, §5.27). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25), the transactional emails (B6.2, §5.26) the public demo form (B6.3, §5.27) and the retention note (B6.6, §5.28). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, the email templates (B6.2): see §5.26, and the public demo form (B6.3): see §5.27. B4 is complete; B5 is 1/6 and B6 is 2/6, both waiting on accounts and DNS rather than on code.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, the email templates (B6.2): see §5.26, the public demo form (B6.3): see §5.27, and the retention note (B6.6): see §5.28. B4 is complete; B5 is 1/6 and B6 is 3/6, both waiting on accounts and DNS rather than on code.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1728,6 +1728,108 @@ The suite now clears the bucket between sections and asserts the cap rather than
 it: seven attempts, five stored, five feed lines. A test that stumbles into a limit tells you
 less than one that measures it.
 
+### 5.28 Knowing what you keep (B6.6) 🛠 Built
+
+The scope asked for a note: *what personal data is stored, for how long*. It sounds like
+paperwork. It was the most useful hour of reading this project has had, because writing down
+what a system does forces you to check, and checking found three things nobody had noticed.
+
+**The method is the lesson: verify every claim, including the ones you just wrote.** Every line
+in `docs/DATA_RETENTION.md` was checked against the running database or the source. Three of my
+own sentences were wrong when I checked them — see below — and I had written all three with
+complete confidence.
+
+#### Expiry is not deletion
+
+```ts
+export async function deleteExpiredSessions(): Promise<number> { ... }
+export async function deleteDeadAuthTokens(): Promise<number> { ... }
+```
+
+Both written, carefully, with doc comments about housekeeping and liability. Then:
+
+```bash
+grep -rn deleteExpiredSessions src/ scripts/ | grep -v repositories/auth.ts
+# (nothing)
+```
+
+**Nothing calls either one.** An expired session is refused at sign-in — that works — but its row
+stays forever. The same is true of deactivation: it sets `status` and ends sessions, and no
+`users` row is ever removed. And `leads` has a `leads_delete` policy for Super Admins that no
+code path uses.
+
+It is worth sitting with how this happens, because it is not carelessness. Each function was
+written at the moment its table was built, when deletion was obviously the right thing to
+provide. The *caller* belongs to deployment, which had not been built yet. Nothing failed, no
+test went red, and the functions read as finished work. **Dead code that looks like a feature is
+the hardest kind to notice**, and the only thing that found it was asking "what is actually
+deleted?" and refusing to answer from the function names.
+
+#### The activity feed is a personal-data store, and nothing says so
+
+This is the finding most likely to cost somebody real work later.
+
+```ts
+message: `${actor} scored ${score.scorePercent}% on ${title}`
+message: `${await activity.actorName(tx, ctx.userId)} assigned ${what} to ${whom}`
+```
+
+`activity_events.message` is **English prose with names interpolated into it** — and in one case
+an assessment score. No foreign key connects those names back to the people. So:
+
+- deleting a `users` row would not remove that person's name from the feed;
+- no query finds "every row about this person", only a text search;
+- the score in that first message is a *copy*, and it will still be there if the attempt is ever
+  removed.
+
+**This was the right design and it is now a problem, both at once.** A feed is append-only
+history; writing the sentence once beats reassembling it from five joins on every page load. But
+history that embeds names is exactly what an erasure request has to reach into. The two options
+later are pruning the feed by age, or storing ids and rendering the sentence at read time — the
+second being the normalised design that was deliberately not chosen.
+
+The general shape: **denormalisation trades a future capability for present simplicity, and the
+capability it trades is usually deletion.** Worth recognising at the time, which nobody did.
+
+#### Three sentences of mine that were wrong
+
+Checking my own draft is where the real corrections came from:
+
+| What I wrote | What was true |
+|---|---|
+| `rate_limit_attempts` is protected like everything else | It is **the one table with no RLS** — RLS arrived in migration `0001`, the table in `0002`, no policy followed |
+| Example feed messages naming "Marcus Vale" and "Priya Raman" | **Neither person exists.** The seeded names are Dana Whitfield, Leo Marsh, Priya Nair … I invented two names for a document whose entire purpose is accuracy |
+| Password hashing, cited loosely | argon2id at OWASP's parameters, `m=19456, t=2, p=1` — worth stating exactly, since "hashed" covers both bcrypt and MD5 |
+
+The invented names are the one I would flag to anyone writing documentation. Illustrative
+examples feel exempt from fact-checking because they are "just examples" — and a reader cannot
+tell which parts of a document were checked and which were decorative. In a note whose value is
+entirely that it is accurate, a plausible invented detail is worse than a missing one.
+
+#### Saying what you did not do
+
+The note names a fix for the RLS gap (`USING (false)`) and **does not apply it**: that needs a
+migration and a decision about how the limiter bypasses it, since the limiter runs before any
+identity exists. It names the cleanup job and does not build it: retention periods are the
+client's to set, and B9.2 is already putting cron lines on the VPS, so inventing a second
+scheduler here would be the wrong place.
+
+**A note that quietly turns into a code change is a worse note**, because the next person cannot
+tell which problems were found and which were fixed. Recording "found, not fixed, here is what it
+would take" is a finished deliverable, not an unfinished one.
+
+#### Honest about hashing, too
+
+`rate_limit_attempts.bucket` is `sha256(action + ":" + email_or_ip)`. That is genuinely better
+than storing the address — the table would otherwise be a log of who tried to sign in from
+where. But it is **unsalted**, so anyone with the table can confirm a guess by hashing it. It is
+a *pseudonym*, not anonymisation, and the note says so in those words.
+
+Salting would break it: the whole mechanism depends on the same address producing the same
+bucket next time. **When a protection cannot be strengthened without destroying the thing it
+protects, the answer is usually to keep the data for less time**, not to reach for a stronger
+primitive.
+
 ---
 
 ## 6. Trade-offs we made (and the alternatives)
@@ -2036,6 +2138,9 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 169 | 2026-12-18 | LLD | Duplicate submissions are absorbed by a derived primary key and a **caught** unique violation inside a SAVEPOINT — not `ON CONFLICT DO NOTHING` | `ON CONFLICT` must find the conflicting row, so it is a read, and an anonymous caller has no SELECT policy; Postgres reports the missing one as a misleading WITH CHECK failure. And a caught error still aborts its transaction, which would have broken the activity row written alongside | `ON CONFLICT` (fails under RLS); widening `leads_select` (lets any visitor probe the table); a SECURITY DEFINER helper (more surface for one bit) |
 | 170 | 2026-12-18 | HLD | Turnstile is **skipped** when unconfigured and fails **open** on a Cloudflare outage — the opposite of mail's refusal | A refused email is an invitation nobody receives; a refused demo request is a prospective client told the form is broken. Two account-free defences remain, and a person reads every lead. Both cases are logged, so it is silence that is forbidden, not permissiveness | Refusing when unconfigured (loses real enquiries); failing closed on an outage (a third party can take the contact form down) |
 | 171 | 2026-12-18 | LLD | `withoutIdentity` is a named third database context, not a bare `db.transaction` in a service | The public form genuinely has no caller, and B1.3's policies already permit exactly this much. Naming it means `grep withoutIdentity` lists every place the app talks to the database as nobody — which should be one, and is worth noticing if it becomes two | Calling `db.transaction` directly (invisible to a grep); reusing `withAuthContext` (reserved for sign-in, and widens SELECTs it has no business widening) |
+| 172 | 2026-12-18 | HLD | The retention note records the cleanup job and the RLS gap rather than building either | Retention periods are the client's decision and the scope item asked for a note; B9.2 is already putting cron lines on the VPS, so a second scheduler here would be the wrong home. A note that quietly becomes a code change leaves the next person unable to tell what was found from what was fixed | Building the sweep now (guesses at periods nobody has agreed); staying silent on the gaps (the note's only value is that it is accurate) |
+| 173 | 2026-12-18 | LLD | `activity_events.message` keeps names in prose, and the consequence for erasure is written down rather than designed away | Writing the sentence once beats five joins per page load, and the feed is append-only history. But denormalisation trades a future capability for present simplicity, and here the capability is deletion — so the tension is recorded before a deletion request finds it | Storing ids and rendering at read time (normalised, slower, and a rewrite of a built feature); pruning the feed by age (still an option, and now a named one) |
+| 174 | 2026-12-18 | LLD | `rate_limit_attempts` keeps an **unsalted** hash, and the answer to that is a short retention period rather than a stronger hash | The limiter depends on the same address producing the same bucket next time, so salting would destroy the mechanism. Calling it a pseudonym rather than anonymisation is the honest description | Salting (breaks the limiter); storing the address in the clear (a log of who signed in from where); an in-process Map (BD13 — not shared across instances) |
 
 ---
 
@@ -2043,6 +2148,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **Dead code that looks like a feature is the hardest kind to notice.** Two cleanup functions were written carefully, with doc comments about housekeeping and liability — and nothing ever called either. Each was written when its table was built; the caller belonged to deployment, which did not exist yet. No test went red and the functions read as finished. Only asking "what is actually deleted?" and refusing to answer from the function names found it |
+| 2026-12-18 | **Denormalisation trades a future capability for present simplicity, and the capability is usually deletion.** The activity feed keeps names — and one assessment score — in prose with no foreign key back to the person. Right for an append-only feed, wrong for an erasure request, and worth recognising at the time rather than when somebody asks to be forgotten |
+| 2026-12-18 | **Illustrative examples need fact-checking too.** I put two invented people into a document whose entire value is accuracy, because examples feel exempt — they are "just illustrations". A reader cannot tell which parts of a document were checked and which were decorative, so a plausible invented detail is worse than a missing one |
+| 2026-12-18 | **Writing down what a system does is a way of testing it.** Three sentences I had written with complete confidence were wrong when checked against the running database. Documentation found a missing RLS policy, dead cleanup code and a denormalisation problem that no test could have caught, because none of them is a failure — they are all absences |
+| 2026-12-18 | **When a protection cannot be strengthened without destroying what it protects, keep the data for less time.** The rate limiter's hash cannot be salted, because it depends on the same input producing the same bucket. The answer is a retention period, not a stronger primitive |
 | 2026-12-18 | **Under row-level security, ask what a statement needs to READ, not what it writes.** `RETURNING` reads. `ON CONFLICT` reads — it has to find the conflicting row. An `UPDATE`'s `WHERE` reads. Each has now cost this project a bug, and in two of the three Postgres reported the missing SELECT policy as a *WITH CHECK* failure, naming a policy that was `WITH CHECK (true)` and could not refuse anything. The error message pointed away from the cause both times; only running the statement two ways against the real database settled it |
 | 2026-12-18 | **Catching a database error does not un-break the transaction.** A failed statement aborts its whole transaction in Postgres — everything after it fails with "current transaction is aborted". Swallowing a duplicate-key error without a SAVEPOINT would have turned every double-click into a 500, a worse bug than the one being fixed. A nested transaction is the savepoint |
 | 2026-12-18 | **When two similar gaps get opposite treatment, write down why or it reads as inconsistency.** Unconfigured mail refuses; unconfigured Turnstile waves requests through. The difference is what each failure costs the person on the other end — an invitation nobody receives, against a prospective client told the form is broken. The rule that actually holds across both: never fail *silently*. Permissiveness is sometimes right; silence never is |

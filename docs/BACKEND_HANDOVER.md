@@ -206,6 +206,16 @@ What this means for the frontend: **nothing changes.** No component, prop or con
 
 Still to come: direct upload from the editor and duration read from Mux (B5.1–B5.2), which need a Mux account. Until then an author can paste a playback id from Mux's dashboard.
 
+## 5c. Personal data (B6.6)
+
+`docs/DATA_RETENTION.md` inventories what the platform stores about people, who can read it and
+what is actually deleted. Two things the frontend should know from it:
+
+- **Nothing is deleted automatically today**, so no screen should imply otherwise — there is no
+  "this will be removed after N days" copy that would currently be true.
+- **Deactivating a person does not remove them.** The row and their training record stay, by
+  design; the admin UI's wording should keep saying "deactivate", never "delete".
+
 ## 5b. The demo-request form (B6.3)
 
 `POST /api/v1/demo-requests` replaces the mock's `submitDemoRequest`, and the contract is
