@@ -3,10 +3,14 @@ import {
   appEnvSchema,
   dbEnvSchema,
   describeEnvError,
+  mailEnvSchema,
   mediaEnvSchema,
+  securityEnvSchema,
   type AppEnv,
   type DbEnv,
+  type MailEnv,
   type MediaEnv,
+  type SecurityEnv,
 } from "./env.schema";
 
 /**
@@ -26,7 +30,7 @@ import {
  * go through `src/lib/publicEnv.ts` and a `NEXT_PUBLIC_` variable.
  */
 
-export type { AppEnv, DbEnv, MediaEnv };
+export type { AppEnv, DbEnv, MailEnv, MediaEnv, SecurityEnv };
 
 let appCache: AppEnv | null = null;
 let dbCache: DbEnv | null = null;
@@ -77,4 +81,26 @@ export function muxSigningKey(): { keyId: string; privateKey: string } | null {
     );
   }
   return { keyId, privateKey };
+}
+
+let mailCache: MailEnv | undefined;
+
+/** Email settings (B6). Every value is optional; the default is "no mail provider". */
+export function mailEnv(): MailEnv {
+  if (mailCache) return mailCache;
+  const parsed = mailEnvSchema.safeParse(process.env);
+  if (!parsed.success) throw new Error(describeEnvError("mail", parsed.error));
+  mailCache = parsed.data;
+  return mailCache;
+}
+
+let securityCache: SecurityEnv | undefined;
+
+/** Bot-protection settings (B6.3). Optional: absent means "not configured", not "broken". */
+export function securityEnv(): SecurityEnv {
+  if (securityCache) return securityCache;
+  const parsed = securityEnvSchema.safeParse(process.env);
+  if (!parsed.success) throw new Error(describeEnvError("security", parsed.error));
+  securityCache = parsed.data;
+  return securityCache;
 }

@@ -1,5 +1,5 @@
 import { serverEnv } from "@/server/env";
-import { deliverInDevelopment } from "@/server/http/notify";
+import { deliverNotification } from "@/server/http/notify";
 import { authedRoute, json, readJson } from "@/server/http/route";
 import { adminUpdateSchema, parseOrThrow } from "@/server/http/schemas";
 import { updateFacilityAdmin } from "@/server/services/users";
@@ -15,6 +15,6 @@ export const PATCH = authedRoute(async (request, { context, params }) => {
   const input = await readJson(request, (v) => parseOrThrow(adminUpdateSchema, v));
   const { user, invite } = await updateFacilityAdmin(context, id, input, serverEnv().SITE_BASE_URL);
   // Only present when the address changed on an account that had not been claimed yet.
-  deliverInDevelopment("admin invite", invite);
+  await deliverNotification("admin invite", invite);
   return json({ user });
 });

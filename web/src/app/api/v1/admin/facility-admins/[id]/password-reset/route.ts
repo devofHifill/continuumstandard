@@ -1,5 +1,5 @@
 import { serverEnv } from "@/server/env";
-import { deliverInDevelopment } from "@/server/http/notify";
+import { deliverNotification } from "@/server/http/notify";
 import { authedRoute, json } from "@/server/http/route";
 import { sendAdminPasswordReset } from "@/server/services/users";
 
@@ -12,7 +12,7 @@ import { sendAdminPasswordReset } from "@/server/services/users";
  */
 export const POST = authedRoute(async (_request, { context, params }) => {
   const { id } = await params;
-  deliverInDevelopment(
+  await deliverNotification(
     "admin password reset",
     await sendAdminPasswordReset(context, id, serverEnv().SITE_BASE_URL),
   );

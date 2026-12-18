@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24) and signed video playback (B5.3, §5.25). **B4 is complete, and B5 is part-built**: the **video provider** box is real for playback, and still needs a Mux account for upload. Not real: the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25), the transactional emails (B6.2, §5.26) the public demo form (B6.3, §5.27) and the retention note (B6.6, §5.28). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, and signed video playback (B5.3): see §5.25. B4 is complete; B5 is 1/6, the rest waiting on a Mux account.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, the email templates (B6.2): see §5.26, the public demo form (B6.3): see §5.27, and the retention note (B6.6): see §5.28. B4 is complete; B5 is 1/6 and B6 is 3/6, both waiting on accounts and DNS rather than on code.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1504,6 +1504,579 @@ Honest accounting, since this talks to a service no account exists for yet:
 That last row is the point of writing the table. The work is complete and the risk is real, and a
 test that mocked Mux's edge would only ever have agreed with me.
 
+### 5.26 Mail nobody can send yet (B6.2) 🛠 Built
+
+Four emails: a learner invite, an administrator invite, a password reset, and a notification
+when somebody asks for a demo. None of them can actually be delivered — BD9 has not chosen
+between Postmark and Resend, and the sending domain needs DNS records only the client can add.
+
+That sounds like a reason to wait. It is actually the useful case to study, because it forces
+the question **what part of "send an email" is provider-specific?** The answer is: almost none
+of it.
+
+```
+service decides something happened        →  Notification { to, name, link }
+notify.ts picks the words                 →  templates.ts  → { subject, text, html }
+transport.ts decides how it leaves        →  log | none | (provider, B6.1)
+```
+
+The provider occupies one of three slots in one `switch`. Everything above it — the wording,
+the escaping, the link lifetimes, the decision not to fail the request — is work that had to
+happen regardless, and it is all testable today.
+
+#### Escaping is not politeness here, it is the feature
+
+Two of these emails carry text a stranger typed into a public form. The lead notification
+interpolates a name, an organization and a free-text message straight from the website.
+
+```
+Subject: Demo request from Acme
+Bcc: attacker@example.test
+```
+
+That is one value, with a newline in it. **Mail headers are newline-delimited**, so a line break
+inside a subject is not a formatting bug — it is a second header, chosen by whoever filled in the
+form, and `Bcc` is the interesting one to choose. So subjects go through `headerSafe`, which
+strips CR, LF and tab, and every interpolated value in an HTML body goes through `escapeHtml`.
+
+Both live in the module that *builds* messages, not in each template, because "remember to
+escape" is not a safety property — it is a hope. The tests feed deliberately hostile values
+through every template and assert that no `<script>` or `<img` survives.
+
+| Where the value goes | The risk if raw | The guard |
+|---|---|---|
+| HTML body | script/markup injection into an inbox | `escapeHtml` |
+| Subject line | **header injection** — extra recipients | `headerSafe` |
+| Text body | none — it is already plain text | none needed |
+
+#### "This link works for 7 days" should not be a sentence somebody typed
+
+The invite token lasts `TOKEN_LIFETIME_MS.INVITE`; the reset token lasts
+`TOKEN_LIFETIME_MS.RESET`. The emails say so by *reading those constants*:
+
+```ts
+const inviteLife = describeLifetime(TOKEN_LIFETIME_MS.INVITE);  // "7 days"
+```
+
+Hard-coding "7 days" would work perfectly until the day somebody shortens the window, after
+which the product lies to its users in writing and no test fails. This is the same instinct as
+B4.8's single definition of "completed" and B5.3's reading the expiry from configuration:
+**one fact, one place, everything else derives.**
+
+#### Refusing is a feature; dropping is a bug
+
+The two transports that exist both decline to send, and they decline differently on purpose:
+
+| Transport | Behaviour | Why it exists |
+|---|---|---|
+| `log` | writes the message to the server log, **and raises if `APP_ENV` is not `local`** | walk the whole flow with no provider |
+| `none` | raises, naming what is missing | the default — an unconfigured deployment is unconfigured |
+
+The guard inside `log` is the interesting one. An invite link in a log file **is a live
+credential**, sitting somewhere read by more people and kept for longer than whoever wrote the
+line expected. That rule existed before B6.2 as an `if` at each call site; moving it inside the
+transport means a new call site cannot forget it.
+
+What neither transport does is succeed quietly. A dropped message is the worst outcome available:
+the administrator sees a learner created, the learner waits for an email that was never
+attempted, and nothing anywhere says so.
+
+#### But a failed send must not fail the request
+
+This looks like it contradicts the last point, and the distinction is worth being precise about.
+
+By the time anything is sent, the caller's transaction has **already committed**: the account
+exists, the token exists, the activity line is written. If delivery then fails, rolling all of
+that back would leave an administrator looking at "something went wrong" next to an account that
+may or may not exist — strictly worse than an account that exists but was not announced.
+
+So the failure is logged as an error (naming the kind and the recipient, **never the link**) and
+swallowed, because the product already has the remedy: *Resend invite* has existed since B3.5.
+**The question to ask is not "did this step fail?" but "what can the person in front of the
+screen do about it?"** Here, pressing a button that already exists.
+
+#### What the verification actually looked at
+
+Not "did the endpoint return 200" — it would have, with no mail layer at all. The check read
+**what the server sent**: four rendered messages for five send-triggering requests.
+
+The fifth was a password reset for an address that does not exist, and it produced no mail,
+which is the B2 enumeration defence still holding: both responses stayed byte-for-byte
+identical, and `deliverNotification(kind, null)` returns quietly rather than branching on
+whether the account was found.
+
+One template was changed by a failing test: the administrator invite said nothing about what to
+do if it was unexpected, while the learner invite did. An administrator invitation is exactly as
+unsolicited as a learner's, so the template gained the sentence rather than the test losing the
+assertion.
+
+### 5.27 The one endpoint anyone may call (B6.3) 🛠 Built
+
+Every other endpoint starts from a `RequestContext` — somebody signed in, with a role and a
+facility. The demo-request form starts from a stranger. That single difference drives most of
+what follows, and it is the best place in this project to study defending a public surface.
+
+#### Three defences, ordered by what they cost
+
+```
+honeypot    free              a hidden field no person fills in
+rate limit  one Postgres row  5 an hour per address and per IP
+Turnstile   a network call    so it goes last
+```
+
+The ordering is the design. A bot should be turned away before it reaches the database, and
+certainly before the server spends a round trip asking Cloudflare about it.
+
+#### Why a rejected request answers 202, like a successful one
+
+This is the part worth arguing with.
+
+A honeypot that announces itself has stopped working: whoever wrote the bot reads the error,
+removes the field, and tries again tomorrow. A `429` is worse — it tells a script exactly when
+to resume. So all three refusals are indistinguishable from success, and the only difference is
+that no row is written.
+
+**That costs something real**, and pretending otherwise would be dishonest: a person who is
+genuinely rate-limited believes their enquiry was sent when it was not. It is acceptable here
+because the limit is five an hour — nobody fills in a contact form six times by accident — and
+because the alternative hands spammers a progress bar.
+
+**Validation errors are reported honestly.** Those are the mistakes real people make, and
+silence would leave somebody staring at a form that swallowed their enquiry. The line between
+the two: *tell people about their own mistakes, tell bots nothing about yours.*
+
+#### The one that surprised me: `ON CONFLICT DO NOTHING` is a read
+
+The first design was, I thought, rather neat. The mock keeps one enquiry when the same person
+submits twice inside a minute, and the server has to agree. But "look for a recent one, then
+insert" needs a `SELECT` on `leads`, and an anonymous caller has none — `leads_select` requires a
+Super Admin, and widening it would hand every visitor a way to ask *"has this address enquired
+recently?"*
+
+So: derive the id from the address and the minute, and let the primary key absorb the clash.
+No read, no race, nothing to widen — the same move as B4.4's unique index.
+
+It failed immediately:
+
+```
+ERROR:  new row violates row-level security policy for table "leads"
+```
+
+Naming a policy that is `WITH CHECK (true)` and **cannot refuse anything**. The message is
+actively misleading. Two statements, run as `continuum_app` with no identity, settle it:
+
+```sql
+INSERT INTO leads (...) VALUES (...);                              -- INSERT 0 1
+INSERT INTO leads (...) VALUES (...) ON CONFLICT (id) DO NOTHING;  -- ERROR
+```
+
+`ON CONFLICT` has to **find** the conflicting row. That is a read, so it needs a SELECT policy,
+and Postgres reports the missing one as a `WITH CHECK` failure. Exactly the family of B3's
+`INSERT … RETURNING` discovery — and no amount of re-reading the policy would have found either.
+
+**The general lesson: under row-level security, ask of every statement "what does this need to
+read?" — not "what does it write?"** `RETURNING` reads. `ON CONFLICT` reads. An `UPDATE`'s
+`WHERE` reads. Each one has cost this project a bug.
+
+#### And then: a caught error still poisons its transaction
+
+The fix is to catch the unique violation instead. That alone is not enough, and the reason is a
+Postgres fundamental worth knowing cold:
+
+> A failed statement aborts its entire transaction. Every statement after it fails with
+> *"current transaction is aborted"* until rollback.
+
+The activity row is written in the **same** transaction as the lead, deliberately (B3.7). So
+catching the error would have left a poisoned transaction and turned every double-click into a
+500 — a bug strictly worse than the one being fixed.
+
+```ts
+await tx.transaction(async (inner) => {   // SAVEPOINT
+  await inner.insert(leads).values({ ... });
+});                                        // RELEASE, or ROLLBACK TO on failure
+```
+
+A nested transaction is a savepoint. The clash is contained, the outer transaction survives, and
+the repository reports `created: false` so the service knows to skip the feed line *and* the
+notification email. Verified under real concurrency: four simultaneous submissions produce one
+row, one feed line and one email.
+
+#### An asymmetry worth defending out loud
+
+Mail refuses when unconfigured (§5.26). Turnstile, unconfigured, **waves the request through**.
+Two similar-looking gaps, opposite decisions — so the reasoning has to be written down or it
+reads as inconsistency:
+
+| | Unconfigured mail | Unconfigured Turnstile |
+|---|---|---|
+| What breaks | an invitation nobody receives | a prospective client told the form is broken |
+| Who notices | an administrator, who can resend | nobody — the enquiry is simply lost |
+| Other defences | none | rate limit, honeypot, and a human reads every lead |
+| Decision | **refuse** | **allow, and log loudly** |
+
+Turnstile also fails **open** when Cloudflare is unreachable: a third party's outage should not
+take the client's contact form down with it. Both cases are logged, so neither is invisible —
+the rule from §5.26 holds, it is *silence* that is forbidden, not permissiveness.
+
+#### What the test suite got wrong first
+
+Sections E and F both reported zero rows while every request returned 202. The endpoint was
+right; my suite had spent the per-IP budget before reaching them — **because a validation failure
+consumes the quota too**, deliberately, or sending nonsense would be free.
+
+The suite now clears the bucket between sections and asserts the cap rather than tripping over
+it: seven attempts, five stored, five feed lines. A test that stumbles into a limit tells you
+less than one that measures it.
+
+### 5.28 Knowing what you keep (B6.6) 🛠 Built
+
+The scope asked for a note: *what personal data is stored, for how long*. It sounds like
+paperwork. It was the most useful hour of reading this project has had, because writing down
+what a system does forces you to check, and checking found three things nobody had noticed.
+
+**The method is the lesson: verify every claim, including the ones you just wrote.** Every line
+in `docs/DATA_RETENTION.md` was checked against the running database or the source. Three of my
+own sentences were wrong when I checked them — see below — and I had written all three with
+complete confidence.
+
+#### Expiry is not deletion
+
+```ts
+export async function deleteExpiredSessions(): Promise<number> { ... }
+export async function deleteDeadAuthTokens(): Promise<number> { ... }
+```
+
+Both written, carefully, with doc comments about housekeeping and liability. Then:
+
+```bash
+grep -rn deleteExpiredSessions src/ scripts/ | grep -v repositories/auth.ts
+# (nothing)
+```
+
+**Nothing calls either one.** An expired session is refused at sign-in — that works — but its row
+stays forever. The same is true of deactivation: it sets `status` and ends sessions, and no
+`users` row is ever removed. And `leads` has a `leads_delete` policy for Super Admins that no
+code path uses.
+
+It is worth sitting with how this happens, because it is not carelessness. Each function was
+written at the moment its table was built, when deletion was obviously the right thing to
+provide. The *caller* belongs to deployment, which had not been built yet. Nothing failed, no
+test went red, and the functions read as finished work. **Dead code that looks like a feature is
+the hardest kind to notice**, and the only thing that found it was asking "what is actually
+deleted?" and refusing to answer from the function names.
+
+#### The activity feed is a personal-data store, and nothing says so
+
+This is the finding most likely to cost somebody real work later.
+
+```ts
+message: `${actor} scored ${score.scorePercent}% on ${title}`
+message: `${await activity.actorName(tx, ctx.userId)} assigned ${what} to ${whom}`
+```
+
+`activity_events.message` is **English prose with names interpolated into it** — and in one case
+an assessment score. No foreign key connects those names back to the people. So:
+
+- deleting a `users` row would not remove that person's name from the feed;
+- no query finds "every row about this person", only a text search;
+- the score in that first message is a *copy*, and it will still be there if the attempt is ever
+  removed.
+
+**This was the right design and it is now a problem, both at once.** A feed is append-only
+history; writing the sentence once beats reassembling it from five joins on every page load. But
+history that embeds names is exactly what an erasure request has to reach into. The two options
+later are pruning the feed by age, or storing ids and rendering the sentence at read time — the
+second being the normalised design that was deliberately not chosen.
+
+The general shape: **denormalisation trades a future capability for present simplicity, and the
+capability it trades is usually deletion.** Worth recognising at the time, which nobody did.
+
+#### Three sentences of mine that were wrong
+
+Checking my own draft is where the real corrections came from:
+
+| What I wrote | What was true |
+|---|---|
+| `rate_limit_attempts` is protected like everything else | It is **the one table with no RLS** — RLS arrived in migration `0001`, the table in `0002`, no policy followed |
+| Example feed messages naming "Marcus Vale" and "Priya Raman" | **Neither person exists.** The seeded names are Dana Whitfield, Leo Marsh, Priya Nair … I invented two names for a document whose entire purpose is accuracy |
+| Password hashing, cited loosely | argon2id at OWASP's parameters, `m=19456, t=2, p=1` — worth stating exactly, since "hashed" covers both bcrypt and MD5 |
+
+The invented names are the one I would flag to anyone writing documentation. Illustrative
+examples feel exempt from fact-checking because they are "just examples" — and a reader cannot
+tell which parts of a document were checked and which were decorative. In a note whose value is
+entirely that it is accurate, a plausible invented detail is worse than a missing one.
+
+#### Saying what you did not do
+
+The note names a fix for the RLS gap (`USING (false)`) and **does not apply it**: that needs a
+migration and a decision about how the limiter bypasses it, since the limiter runs before any
+identity exists. It names the cleanup job and does not build it: retention periods are the
+client's to set, and B9.2 is already putting cron lines on the VPS, so inventing a second
+scheduler here would be the wrong place.
+
+**A note that quietly turns into a code change is a worse note**, because the next person cannot
+tell which problems were found and which were fixed. Recording "found, not fixed, here is what it
+would take" is a finished deliverable, not an unfinished one.
+
+#### Closing it: what the fix was actually worth
+
+The gap was fixed the same day, in `0006_rate_limit_rls`, and the fix is a good example of
+**naming the size of what you did** rather than letting a commit imply more.
+
+It adds **no isolation whatsoever**. The table has no `facility_id` and no `user_id` — the bucket
+is a hash — so there is nothing to scope a policy *by*, and the limiter runs before anyone has an
+identity, which is its whole job on the sign-in path. A fail-closed policy would fail closed on
+every sign-in. So the policies are `true`:
+
+```sql
+CREATE POLICY "rate_limit_attempts_select" ON "rate_limit_attempts" FOR SELECT USING (true);
+```
+
+A permissive policy protects no row from anyone who can already reach the table. What it does
+buy is smaller and real: the invariant *"every table has RLS"* becomes true and therefore
+checkable, a future scoping column would land on a table whose policies are already visible, and
+`UPDATE` becomes impossible — the limiter only inserts, counts and deletes, because an attempt is
+a fact at a point in time.
+
+#### The root cause is more useful than the fix
+
+Why did a table escape in the first place? `0001` contains this convenience:
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ... ON TABLES TO continuum_app;
+```
+
+Every table created afterwards is granted to the app role automatically. **Postgres has no
+equivalent for row-level security** — there is no "default enable RLS". So new tables inherit
+*access* by default and *protection* never.
+
+The convenience that made new tables work without thinking is precisely what let one arrive
+unprotected. That shape recurs: **a default that grants is safe to forget; a default that
+protects does not exist, so it must be remembered.** The remedy is not to remove the
+convenience, it is to make the thing you must remember *fail loudly when forgotten* — which is
+what the test does.
+
+#### Two locks that are not equivalent
+
+The migration revokes the `UPDATE` grant as well as omitting the policy, which looks redundant.
+It is not, and granting `UPDATE` back to check is what showed why:
+
+```
+grant revoked   ->  ERROR:  permission denied for table rate_limit_attempts
+grant restored  ->  UPDATE 0
+```
+
+RLS with no permissive `UPDATE` policy **does not raise**. The rows are invisible to the
+statement, so it affects none and reports success. **A silent no-op is a weaker refusal than an
+error**, because code that expected to change something carries on believing it did. The grant is
+the loud lock, the policy the quiet one, and keeping both is what makes a mistake here noisy.
+
+This is the same lesson as §5.26's "never fail silently", arriving from the database side.
+
+#### A guard that can't fail is not a guard
+
+```bash
+mv drizzle/0006_rate_limit_rls.sql /tmp/ && npm test -- --run src/server/db/rls.test.ts
+# × enable row-level security on rate_limit_attempts
+# × write at least one policy for rate_limit_attempts
+# × has the app role's UPDATE grant revoked
+# Tests  3 failed | 38 passed
+```
+
+Exactly three, and only those. Worth doing on any test written to catch a specific mistake:
+**delete the fix and watch it go red**, or you have only proven it passes. The test also asserts
+`created.length >= 19` — a guard on the guard, since if the `CREATE TABLE` regex ever stopped
+matching, every other assertion would pass vacuously over an empty list.
+
+#### And a migration tool that lied
+
+`npm run db:migrate` printed *"migrations applied successfully"* and applied **nothing**. The
+table still had no RLS.
+
+Drizzle orders migrations by the `when` field in `drizzle/meta/_journal.json`, **not by
+filename** — and this project's journal is already out of sequence, because `0005` carries an
+earlier `when` than `0003` and `0004`. A new entry at `previous + 1` therefore landed *in the
+past*, behind migrations already applied, and was skipped without a word.
+
+> Any future migration here needs a `when` greater than **every** existing entry, not the last
+> one in the file.
+
+The general version: **"success" from a tool means the tool did what it decided to do, not what
+you wanted.** The only check that counted was reading `relrowsecurity` back out of the database.
+
+---
+
+#### Honest about hashing, too
+
+`rate_limit_attempts.bucket` is `sha256(action + ":" + email_or_ip)`. That is genuinely better
+than storing the address — the table would otherwise be a log of who tried to sign in from
+where. But it is **unsalted**, so anyone with the table can confirm a guess by hashing it. It is
+a *pseudonym*, not anonymisation, and the note says so in those words.
+
+Salting would break it: the whole mechanism depends on the same address producing the same
+bucket next time. **When a protection cannot be strengthened without destroying the thing it
+protects, the answer is usually to keep the data for less time**, not to reach for a stronger
+primitive.
+
+---
+
+### 5.29 Building both when the decision is not yours (B6.1) 🛠 Built
+
+B6.1 was "pick an email provider and set up the sending domain". It had been blocked for weeks,
+and it is worth being precise about *what* was blocking it, because the answer changed what to
+build.
+
+**The decision was never ours to make.** BD9 agreed the category — transactional email — and
+named a pair, "Postmark **or** Resend". Choosing between them is about pricing at this volume and
+whose billing the account sits on. No amount of engineering produces that answer.
+
+So the item sat, and underneath it sat four finished templates (B6.2) and a transport seam with
+nothing real behind it. "Blocked on the provider decision" had quietly come to mean two different
+things at once: *we do not know which provider*, and *we have not written any provider code*. Only
+the first was actually true of the client.
+
+#### Separating the two
+
+**Both are implemented.** Neither is chosen. `MAIL_TRANSPORT=postmark|resend` names one, and the
+client's eventual answer is an environment variable rather than a development task.
+
+```ts
+export function transport(): MailTransport {
+  switch (mailEnv().MAIL_TRANSPORT) {
+    case "log":      return logTransport;      // local only, refuses elsewhere
+    case "none":     return noTransport;       // the default: refuses, says why
+    case "postmark": return postmarkTransport; // B6.1
+    case "resend":   return resendTransport;   // B6.1
+  }
+}
+```
+
+The cost is honest: roughly forty lines will eventually be deleted, because only one provider can
+win. That is the whole price. What it buys is that the remaining blocker is exactly what it says
+on the tin — an account and two DNS records — with no development hiding behind it.
+
+**This is only worth doing when the options are cheap and the seam already exists.** Two
+forty-line HTTP clients behind an interface that was designed for them, yes. Two database engines,
+two video providers, two auth systems — no: there the "both" option costs more than the wait, and
+the right move is to escalate the decision instead. The test is whether building both is cheaper
+than the *delay*, not whether it is cheap.
+
+#### Why no SDK
+
+Both providers publish one. Neither is used, and that is a choice rather than laziness: a
+dependency and its transitive tree, for a single POST, in a codebase that sends four kinds of
+message. More to the point, an SDK hides the part actually worth seeing — what happens when the
+send fails. That is the whole reason this is a transport and not a `fetch` at each call site.
+
+#### Checking it against the service, not the documentation
+
+The field names came from the docs. That is a starting point, not verification — so:
+
+> Postmark publishes a server token, `POSTMARK_API_TEST`, that validates a request and delivers
+> nothing.
+
+The exact body the transport builds was captured out of a test, posted to `api.postmarkapp.com`
+with that token, and came back:
+
+```json
+{"ErrorCode":0,"Message":"Test job accepted","MessageID":"24bf58a4-...","To":"test@blackhole.postmarkapp.com"}
+```
+
+Every field name accepted by the service itself. **Resend has no equivalent**, so its field names
+rest on their reference page alone — and that asymmetry is recorded rather than averaged away.
+If the client picks Resend, its first real send is also its first proof.
+
+#### Two error envelopes, read off the real services
+
+Both providers' error shapes were obtained for free — Postmark's with the test token, Resend's by
+presenting an invalid key, since a rejected key needs no account:
+
+```json
+Postmark  {"ErrorCode":300,"Message":"Invalid 'From' address: 'not-an-address'."}
+Resend    {"message":"API key is invalid","name":"validation_error","statusCode":401}
+```
+
+Capitalised in one, lowercase in the other. Worth the two requests: **Resend's own error reference
+lists statuses and `type` names and never shows the envelope at all**, so those field names would
+otherwise have been invented. Both real responses are now pinned into the tests as fixtures, which
+is a different thing from a plausible-looking fixture written from memory.
+
+`reason()` reads either shape and falls back to the raw text, because a provider having a bad day
+answers 502 with an HTML error page — and `response.json()` on that throws a parse error that
+says nothing whatsoever about what went wrong.
+
+#### The field that is still a guess, written down as one
+
+Resend's reference page describes a reply-to field and renders without its name. The only place
+their own documentation spells it is a note about template precedence: `reply_to`. That is what is
+sent — the rest of their API is snake_case, so it is likely rather than a coin flip — and it
+cannot be confirmed without a valid key.
+
+The consequence of being wrong is small and known: a lead notification loses its Reply-To, so
+replying reaches the From address instead of the enquirer. It is written into the code, the tests
+and the tracker **because that is exactly the kind of detail somebody rediscovers in six months**,
+wondering why a reply went to the wrong place. A known unknown costs a comment. An unknown unknown
+costs an afternoon.
+
+#### Deliberately no retry
+
+A timeout does not tell you whether the message was sent. Postmark's single-send endpoint has no
+idempotency key, so retrying a request that actually succeeded sends a second copy — and for
+these four templates, a second copy means **a second live invite link** or a duplicate password
+reset. Worse than a missing one.
+
+The remedy is a person: *Resend invite* has existed since B3.5, and a failed lead notification
+leaves the lead itself stored and visible in the admin area. Not every failure needs an automatic
+recovery; some need a button and somebody to press it.
+
+#### Any 2xx counts as sent
+
+Postmark documents 200. Resend's reference states no success code at all. Requiring an exact
+number would mean guessing at one provider's behaviour — and a client that rejected a 201 as a
+failure would have the caller log an error about a message that was delivered perfectly well.
+
+#### Failing at start-up instead of at the first invite
+
+Naming a provider now makes `MAIL_API_KEY` and `MAIL_FROM` **required**, enforced in the schema
+rather than at the point of sending:
+
+```ts
+}).superRefine((value, ctx) => {
+  const needsProvider = value.MAIL_TRANSPORT === "postmark" || value.MAIL_TRANSPORT === "resend";
+  if (needsProvider && !value.MAIL_API_KEY) { /* ... names the variable and the provider */ }
+  if (needsProvider && !value.MAIL_FROM)    { /* ... and mentions SPF and DKIM */ }
+});
+```
+
+The alternative is a deployment that looks healthy right up until somebody adds their first
+learner. `npm run check:env` now reports:
+
+```
+✗ Invalid email environment (APP_ENV=local):
+  MAIL_API_KEY: is required when MAIL_TRANSPORT=postmark
+```
+
+#### The check a green tick cannot give you
+
+SPF and DKIM live in the client's DNS. Nothing in this repository can see them, and mail from an
+unverified domain is **sent, accepted, and then binned** by the recipient's server — which looks
+precisely like success. So `check:env` refuses to let a valid configuration imply delivery:
+
+```
+→ Check SPF and DKIM for thecontinuumstandard.com name resend.
+  Unverified, the mail sends and is then binned by the recipient.
+```
+
+That is why B6.1 is 🟨 and not ✅. The code is done; the item is not, and it will not be until a
+real message arrives somewhere.
+
+#### Proving the tests bite
+
+Field names are the one thing a type checker cannot help with — `TextBody` and `Text_Body` are
+both perfectly good strings. So the assertions were checked by breaking the code: renaming
+`reply_to` to `replyTo` and `TextBody` to `Text_Body` failed **exactly two assertions, and only
+those**. Before that mutation, those tests were a hope.
+
 ---
 
 ## 6. Trade-offs we made (and the alternatives)
@@ -1803,6 +2376,26 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 160 | 2026-12-17 | LLD | `source_url` became nullable **with** a check constraint requiring a URL or a playback id | Dropping NOT NULL alone permits a row that nothing can play: saved happily by the editor, met as a blank player by a learner. Same move as B4.4's unique index — a rule nobody has to remember | Application-only validation; a `video_kind` discriminator column (more schema for the same guarantee) |
 | 161 | 2026-12-17 | LLD | Repositories return `StoredVideo` (both addresses, neither chosen); a service resolves it into `ScenarioVideo` | Composing a playable URL needs a private key, an expiry and a decision about the viewer — none of which belong in a repository. The type checker then named all three call sites, and the frontend learned nothing: the vendor stops at one file | `toVideo` signing directly (a key in the data layer); a `muxPlaybackId` field on the client type (Mux's name in every component and contract test) |
 | 162 | 2026-12-17 | LLD | The playback margin is read from `MUX_PLAYBACK_SLACK_SEC`; the constant in `mux.ts` is a fallback, and the local value is deliberately unequal to it | The setting was validated, documented and printed by `check:env` while nothing read it — and the HTTP check asserting the lifetime passed anyway, because the configured value happened to equal the default. Equal numbers on both sides of an assertion prove nothing and look identical to a passing test | Leaving the constant as the only source (a setting that lies); asserting the lifetime loosely (`> duration`), which the bug would also have satisfied |
+| 163 | 2026-12-18 | LLD | Escaping and header-stripping live in the message builder, not in each template | "Remember to escape" is a hope, not a safety property. Two of these emails interpolate text a stranger typed into a public form, and a newline in a *subject* is header injection — mail headers are newline-delimited, so `Subject: …\\nBcc: …` adds a recipient | Escaping per template (one omission is a vulnerability); trusting the provider's SDK to sanitise (none promise to) |
+| 164 | 2026-12-18 | LLD | Link lifetimes in the email are read from `TOKEN_LIFETIME_MS`, not written as prose | "This link works for 7 days" is correct until somebody shortens the window, after which the product lies in writing and no test fails. Same instinct as one definition of "completed" (#154) | Hard-coded wording; omitting the lifetime (leaves people guessing why a link stopped working) |
+| 165 | 2026-12-18 | HLD | Delivery is a transport seam with `log` and `none`; the provider is one function added in B6.1 | BD9 picked the category but not the provider, and the sending domain needs the client's DNS. Almost nothing about "send an email" is provider-specific, so waiting would have idled the wording, the escaping and the failure policy — all testable now | Picking a provider unilaterally; waiting for B6.1 and writing templates against its SDK |
+| 166 | 2026-12-18 | LLD | The `log` transport **raises** outside local development instead of staying quiet | An invite link in a deployed log is a live credential. The rule existed as an `if` at each call site; inside the transport, a new call site cannot forget it | A per-call-site check (forgettable); logging a redacted line (still implies delivery happened) |
+| 167 | 2026-12-18 | LLD | A failed send is logged and swallowed; the request still succeeds | The transaction has already committed — the account, token and activity line exist. Rolling back would show "something went wrong" beside an account that may or may not exist. The remedy already ships: "Resend invite" (B3.5) | Failing the request (destroys a valid account); retry queue (B6.1 territory, and the button is simpler) |
+| 168 | 2026-12-18 | HLD | Every refusal on the public form answers 202, exactly like success; only validation errors are reported | A honeypot that announces itself stops working, and a 429 tells a script when to resume. Accepted cost: a genuinely rate-limited person believes their enquiry was sent — tolerable at five an hour, and the rule stays "tell people about their own mistakes, tell bots nothing about yours" | 429 with `Retry-After` (a progress bar for spammers); 400 on the honeypot (teaches the next bot) |
+| 169 | 2026-12-18 | LLD | Duplicate submissions are absorbed by a derived primary key and a **caught** unique violation inside a SAVEPOINT — not `ON CONFLICT DO NOTHING` | `ON CONFLICT` must find the conflicting row, so it is a read, and an anonymous caller has no SELECT policy; Postgres reports the missing one as a misleading WITH CHECK failure. And a caught error still aborts its transaction, which would have broken the activity row written alongside | `ON CONFLICT` (fails under RLS); widening `leads_select` (lets any visitor probe the table); a SECURITY DEFINER helper (more surface for one bit) |
+| 170 | 2026-12-18 | HLD | Turnstile is **skipped** when unconfigured and fails **open** on a Cloudflare outage — the opposite of mail's refusal | A refused email is an invitation nobody receives; a refused demo request is a prospective client told the form is broken. Two account-free defences remain, and a person reads every lead. Both cases are logged, so it is silence that is forbidden, not permissiveness | Refusing when unconfigured (loses real enquiries); failing closed on an outage (a third party can take the contact form down) |
+| 171 | 2026-12-18 | LLD | `withoutIdentity` is a named third database context, not a bare `db.transaction` in a service | The public form genuinely has no caller, and B1.3's policies already permit exactly this much. Naming it means `grep withoutIdentity` lists every place the app talks to the database as nobody — which should be one, and is worth noticing if it becomes two | Calling `db.transaction` directly (invisible to a grep); reusing `withAuthContext` (reserved for sign-in, and widens SELECTs it has no business widening) |
+| 172 | 2026-12-18 | HLD | The retention note records the cleanup job and the RLS gap rather than building either | Retention periods are the client's decision and the scope item asked for a note; B9.2 is already putting cron lines on the VPS, so a second scheduler here would be the wrong home. A note that quietly becomes a code change leaves the next person unable to tell what was found from what was fixed | Building the sweep now (guesses at periods nobody has agreed); staying silent on the gaps (the note's only value is that it is accurate) |
+| 173 | 2026-12-18 | LLD | `activity_events.message` keeps names in prose, and the consequence for erasure is written down rather than designed away | Writing the sentence once beats five joins per page load, and the feed is append-only history. But denormalisation trades a future capability for present simplicity, and here the capability is deletion — so the tension is recorded before a deletion request finds it | Storing ids and rendering at read time (normalised, slower, and a rewrite of a built feature); pruning the feed by age (still an option, and now a named one) |
+| 174 | 2026-12-18 | LLD | `rate_limit_attempts` keeps an **unsalted** hash, and the answer to that is a short retention period rather than a stronger hash | The limiter depends on the same address producing the same bucket next time, so salting would destroy the mechanism. Calling it a pseudonym rather than anonymisation is the honest description | Salting (breaks the limiter); storing the address in the clear (a log of who signed in from where); an in-process Map (BD13 — not shared across instances) |
+| 175 | 2026-12-18 | LLD | `rate_limit_attempts` gets RLS with **permissive** policies and no `UPDATE` policy, plus the `UPDATE` grant revoked | There is nothing to scope by — no facility, no user, just a hash — and the limiter runs before any identity exists, so a fail-closed policy would fail closed on every sign-in. The value is a checkable invariant and a genuine `UPDATE` refusal, not isolation; both locks are kept because RLS refuses an update silently (`UPDATE 0`) while a missing grant raises | `USING (false)` (breaks the limiter); leaving it exempt (BD5's rule then has an exception a reviewer must know); a SECURITY DEFINER wrapper (more surface for no gain) |
+| 176 | 2026-12-18 | LLD | The "every table has RLS" invariant is guarded by a test that reads the **migration SQL**, not the database | A test needing Postgres cannot run in CI, and the mistake is made when the migration is written — so this catches it on the pull request rather than after a deployment. Proven by deleting `0006` and watching exactly three assertions fail | A live check against `pg_class` (needs a database in CI); a deploy-time script (finds it too late); trusting review (this gap survived four migrations of review) |
+| 177 | 2026-12-18 | HLD | **Implement both mail providers and let `MAIL_TRANSPORT` choose**, rather than waiting for BD9's answer | The decision is the client's — their account, their billing — so no engineering produces it. Meanwhile "blocked on the provider choice" had quietly also come to mean "blocked on writing provider code", and only the first was true of the client. Two ~40-line HTTP clients behind a seam built for them cost less than the delay | Wait for the answer (indefinite, and the templates sit unused); pick one and migrate later (makes the client's commercial decision for them); a generic SMTP client (loses deliverability reporting and both providers' APIs are easier). **Only defensible because the options are cheap** — two database engines or two video providers would not be |
+| 178 | 2026-12-18 | LLD | **No SDK for either provider** — one `fetch` each | A dependency and its transitive tree for a single POST, in a codebase that sends four kinds of message; and an SDK hides the failure handling that is the entire reason a transport exists | Official SDKs (less code, more supply chain, and the retry/error semantics become someone else's undocumented choice) |
+| 179 | 2026-12-18 | LLD | **Never retry a failed send automatically** | A timeout does not say whether the message went out, and Postmark's single-send endpoint has no idempotency key — so a wrong guess issues a *second live invite link* or a duplicate password reset. Worse than a missing one | Retry with backoff (risks duplicate credentials); a queue with idempotency keys (correct, and far beyond Phase 1). The remedy is the human "Resend invite" button that has existed since B3.5 |
+| 180 | 2026-12-18 | LLD | **Treat any 2xx as a successful send** | Postmark documents 200 and Resend's reference states no success code at all, so an exact-match check would mean guessing at one provider's behaviour — and rejecting a 201 would log an error about mail that was delivered perfectly well | Match 200 only (brittle against an undocumented change); parse the body for a message id (Postmark and Resend disagree on its name) |
+| 181 | 2026-12-18 | LLD | **`MAIL_API_KEY` and `MAIL_FROM` are required by the schema once a provider is named**, not checked at send time | A deployment that names a provider without a key otherwise looks healthy right up until somebody adds their first learner. `check:env` and start-up both fail instead | Check at the first send (fails late, in front of an administrator); make them always required (breaks local development, tests and the client preview, none of which have a mail account) |
+| 182 | 2026-12-18 | LLD | **One `MAIL_API_KEY` for whichever provider is live**, not `POSTMARK_SERVER_TOKEN` and `RESEND_API_KEY` side by side | Only one provider can be in use at a time, and two names invite the deployment where both are set and the wrong one silently wins | A variable per provider (clearer at a glance, and creates a configuration that is ambiguous rather than invalid) |
 
 ---
 
@@ -1810,6 +2403,27 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **"Blocked on a decision" can quietly mean two things.** B6.1 was waiting on the client's provider choice *and* on nobody having written any provider code — and only the first was ever the client's. Separating them was most of the work: build both, let an environment variable choose, and the remaining blocker is exactly what it claims to be. Worth doing only when both options are cheap and the seam exists; otherwise escalate the decision instead |
+| 2026-12-18 | **Free verification exists more often than you look for it.** Postmark publishes a test token that validates a request and delivers nothing; Resend's error envelope comes back from an invalid key, which needs no account. Two requests turned "the field names match the docs" into "the service accepted these field names" — and caught that Resend's own error reference never shows its envelope at all |
+| 2026-12-18 | **A type checker cannot tell `TextBody` from `Text_Body`.** Both are strings. Assertions about an external API's field names are worthless until you break the code and watch them go red — two mutations, exactly two failures |
+| 2026-12-18 | **Record the field you are guessing at, in the code, as a guess.** Resend's published reference renders its reply-to field without a name; `reply_to` is a very good inference and still an inference. A known unknown costs a comment next to the line; an unknown unknown costs somebody an afternoon in six months wondering why a reply went to the wrong address |
+| 2026-12-18 | **A valid configuration is not a working one.** SPF and DKIM live in someone else's DNS, and unverified mail is sent, accepted and then binned — which looks exactly like success. Where a check genuinely cannot see the thing that matters, the honest output is a sentence saying so, not a green tick |
+| 2026-12-18 | **A default that grants is safe to forget; a default that protects does not exist.** `ALTER DEFAULT PRIVILEGES` gives every new table to the app role automatically, and Postgres has no equivalent for enabling RLS — so new tables inherited access by default and protection never. The remedy is not to drop the convenience but to make the thing you must remember fail loudly when forgotten |
+| 2026-12-18 | **"Applied successfully" means the tool did what it decided to do, not what you wanted.** `db:migrate` reported success and applied nothing, because Drizzle orders by the journal's `when` and this journal is already out of sequence — a new entry at `previous + 1` landed in the past and was skipped silently. Reading `relrowsecurity` back out of the database was the only check that counted |
+| 2026-12-18 | **Delete the fix and watch the test go red, or you have only proven it passes.** A guard written for a specific mistake is worth nothing until it has failed for that mistake — and it wants a guard of its own, since a regex that stops matching makes every assertion pass vacuously over an empty list |
+| 2026-12-18 | **A silent no-op is a weaker refusal than an error.** RLS refuses a forbidden `UPDATE` by matching zero rows and reporting success, while a missing grant raises. Code that expected to change something carries on believing it did, so keeping the loud lock alongside the quiet one is what makes the mistake noisy |
+| 2026-12-18 | **Dead code that looks like a feature is the hardest kind to notice.** Two cleanup functions were written carefully, with doc comments about housekeeping and liability — and nothing ever called either. Each was written when its table was built; the caller belonged to deployment, which did not exist yet. No test went red and the functions read as finished. Only asking "what is actually deleted?" and refusing to answer from the function names found it |
+| 2026-12-18 | **Denormalisation trades a future capability for present simplicity, and the capability is usually deletion.** The activity feed keeps names — and one assessment score — in prose with no foreign key back to the person. Right for an append-only feed, wrong for an erasure request, and worth recognising at the time rather than when somebody asks to be forgotten |
+| 2026-12-18 | **Illustrative examples need fact-checking too.** I put two invented people into a document whose entire value is accuracy, because examples feel exempt — they are "just illustrations". A reader cannot tell which parts of a document were checked and which were decorative, so a plausible invented detail is worse than a missing one |
+| 2026-12-18 | **Writing down what a system does is a way of testing it.** Three sentences I had written with complete confidence were wrong when checked against the running database. Documentation found a missing RLS policy, dead cleanup code and a denormalisation problem that no test could have caught, because none of them is a failure — they are all absences |
+| 2026-12-18 | **When a protection cannot be strengthened without destroying what it protects, keep the data for less time.** The rate limiter's hash cannot be salted, because it depends on the same input producing the same bucket. The answer is a retention period, not a stronger primitive |
+| 2026-12-18 | **Under row-level security, ask what a statement needs to READ, not what it writes.** `RETURNING` reads. `ON CONFLICT` reads — it has to find the conflicting row. An `UPDATE`'s `WHERE` reads. Each has now cost this project a bug, and in two of the three Postgres reported the missing SELECT policy as a *WITH CHECK* failure, naming a policy that was `WITH CHECK (true)` and could not refuse anything. The error message pointed away from the cause both times; only running the statement two ways against the real database settled it |
+| 2026-12-18 | **Catching a database error does not un-break the transaction.** A failed statement aborts its whole transaction in Postgres — everything after it fails with "current transaction is aborted". Swallowing a duplicate-key error without a SAVEPOINT would have turned every double-click into a 500, a worse bug than the one being fixed. A nested transaction is the savepoint |
+| 2026-12-18 | **When two similar gaps get opposite treatment, write down why or it reads as inconsistency.** Unconfigured mail refuses; unconfigured Turnstile waves requests through. The difference is what each failure costs the person on the other end — an invitation nobody receives, against a prospective client told the form is broken. The rule that actually holds across both: never fail *silently*. Permissiveness is sometimes right; silence never is |
+| 2026-12-18 | **A test that stumbles into a limit tells you less than one that measures it.** Two sections reported zero rows while every request returned 202 — my suite had spent the per-IP quota before reaching them, because validation failures consume it too. Clearing the bucket and asserting "seven attempts, five stored" turned an accidental failure into a real check of the thing it was supposed to be checking |
+| 2026-12-18 | **"We can't finish this yet" is usually a claim about one layer.** Email could not be *delivered* — no provider chosen, no DNS — and the instinct was to wait. But the wording, the escaping, the link lifetimes and the failure policy are none of them provider-specific; the provider turned out to occupy one slot in one `switch`. Asking "which layer is actually blocked?" converted a blocked phase into one task done and one task honestly waiting |
+| 2026-12-18 | **Distinguish "this step failed" from "the user is stuck".** A send failure after a committed transaction is not worth destroying a valid account over — the administrator can press *Resend invite*, which already existed. But a *silent* failure is intolerable, because nobody learns anything. The pair of rules that follows: never swallow quietly, and never roll back something the person can recover from with a button |
+| 2026-12-18 | **A guard at every call site is a guard you will forget once.** "Never log an invite link outside local" was an `if` repeated in eight route handlers. Moving it inside the transport made it impossible for a ninth to miss — and turned an invariant that lived in reviewers' heads into one a test can assert |
 | 2026-12-17 | **A test whose expected value comes from the same place as the code is a tautology — and it reads exactly like a passing test.** `MUX_PLAYBACK_SLACK_SEC` was parsed, range-checked, documented and printed, and nothing read it; the HTTP check on the token's lifetime passed because the configured value happened to equal the hard-coded default. No failure could have found this. What found it was rereading the assertion and asking *what would break if the code were wrong* — and the answer was nothing. Where a test compares against a configured value, configure something that cannot coincide with the default |
 | 2026-12-17 | **When you integrate with a service you cannot test against, read its implementation, not its prose.** Mux puts the JWT's `kid` in the claims, where the RFC and every JWT library put it in the header — so the obvious code typechecks, passes every local test, and fails only at Mux's edge. Documentation snippets disagreed; the SDK's source settled it in one read. The details worth that effort are the ones where **a wrong answer still runs**, because nothing local will ever tell you. Pin them with a test that states the surprise, or someone will helpfully correct it back to the standard |
 | 2026-12-17 | **"Use a library" is advice with a reason attached — check whether the reason applies.** Hand-rolling a JWT is usually reckless, because JWT's famous vulnerabilities are real. They are all *verification* flaws. A signer never performs those steps, so the rule's justification is absent and 40 lines of `node:crypto` beat a dependency. What makes this a defensible decision rather than a lucky one is writing down the condition it rests on: if a `verify` ever lands in that file, the reasoning collapses |

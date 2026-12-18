@@ -206,6 +206,78 @@ What this means for the frontend: **nothing changes.** No component, prop or con
 
 Still to come: direct upload from the editor and duration read from Mux (B5.1–B5.2), which need a Mux account. Until then an author can paste a playback id from Mux's dashboard.
 
+## 5c. Personal data (B6.6)
+
+`docs/DATA_RETENTION.md` inventories what the platform stores about people, who can read it and
+what is actually deleted. Two things the frontend should know from it:
+
+- **Nothing is deleted automatically today**, so no screen should imply otherwise — there is no
+  "this will be removed after N days" copy that would currently be true.
+- **Deactivating a person does not remove them.** The row and their training record stay, by
+  design; the admin UI's wording should keep saying "deactivate", never "delete".
+
+## 5b. The demo-request form (B6.3)
+
+`POST /api/v1/demo-requests` replaces the mock's `submitDemoRequest`, and the contract is
+unchanged: the same three required fields, the same sentences, no body in the response.
+
+What the frontend should know when it wires the real form up in B7:
+
+- **Every refusal answers 202, exactly like success.** The honeypot and the rate limit are
+  deliberately indistinguishable from a successful submission — a honeypot that announces
+  itself stops working, and a 429 tells a script when to resume. So *do not* try to show the
+  visitor anything different: there is nothing different to show.
+- **Validation errors are honest**, and arrive as 422 with all the problems in one message.
+  Those are the mistakes real people make.
+- **Send the honeypot field as `website`.** The site already has one; this is the name the
+  server checks. Anything non-empty in it means no row is written.
+- **Turnstile's token goes in `cf-turnstile-response`**, the name the widget uses. It is
+  verified only when the server has a secret key configured; until then the field may be
+  omitted. The widget's *site* key is public and belongs in a `NEXT_PUBLIC_` variable.
+- **The same address submitting twice within a minute produces one lead**, one feed line and
+  one notification email, whatever the form does about double-clicks.
+
+## 5a. Email (B6.2)
+
+Four templates live in `web/src/server/mail/templates.ts` — learner invite, admin invite,
+password reset, and the demo-request notification — each returning a subject, a plain-text body
+and an HTML body. Nothing above them knows which provider sends the mail — and that is still
+true now that **both** providers exist (`web/src/server/mail/providers.ts`, B6.1). BD9 said
+"Postmark **or** Resend" and the choice is the client's, so neither is chosen in code:
+`MAIL_TRANSPORT` names one, and switching is that line and nothing else.
+
+**What is still outstanding, and it is not code.** The mail account itself, and SPF and DKIM
+records on `thecontinuumstandard.com`. Until those exist, mail is *sent and then binned* by the
+recipient's server — which looks exactly like success, so `npm run check:env` prints the
+sending domain and says so rather than showing a green tick. B6.1 is not finished until a real
+message has arrived somewhere.
+
+What a reviewer of the frontend needs to know:
+
+- **No response has ever carried an invite or reset link, and none ever will.** An API that
+  hands the caller a link for somebody else's account is an account-takeover endpoint wearing a
+  helpful face. The links are emailed; in local development they are written to the server log,
+  and the transport **refuses to run** in any other environment.
+- **A failed send does not fail the request.** The account, token and activity line are already
+  committed by then, so the error is logged and the request succeeds. The remedy is the
+  *Resend invite* button that has existed since B3.5 — if an administrator hears that nothing
+  arrived, pressing it issues a fresh link and invalidates the old one.
+- **`POST /auth/password-reset` still answers identically** whether or not the address exists,
+  and sends nothing when it does not. Verified byte-for-byte.
+- **A failed send is never retried automatically.** A timeout does not tell you whether the
+  message went out, and Postmark's single-send endpoint has no idempotency key — so a retry
+  that guessed wrong would issue a *second live invite link* or a duplicate password reset. The
+  remedy is a person pressing *Resend invite*, which is also the only remedy that can be
+  explained to the administrator waiting for it.
+- **No open or click tracking.** Postmark's `TrackOpens` is off and `TrackLinks` is `None`. A
+  tracking pixel would report when a named person read a message about their own account, which
+  is not something this product needs to know (and `docs/DATA_RETENTION.md` would have to
+  declare it).
+- **Setting a provider makes the configuration fail loudly if it is incomplete.** `MAIL_API_KEY`
+  and `MAIL_FROM` become required in the environment schema, so a deployment that names a
+  provider without a key fails at start-up and in `check:env`, instead of looking healthy right
+  up until somebody adds their first learner.
+
 **Captions** are a WebVTT file on `ScenarioVideo.captionsUrl`. The player shows a CC toggle when one exists. The current file is a placeholder, and real captions must come with each client video (accessibility requirement).
 
 ---

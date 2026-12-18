@@ -1,5 +1,5 @@
 import { serverEnv } from "@/server/env";
-import { deliverInDevelopment } from "@/server/http/notify";
+import { deliverNotification } from "@/server/http/notify";
 import { authedRoute, json } from "@/server/http/route";
 import { resendAdminInvite } from "@/server/services/users";
 
@@ -11,7 +11,7 @@ import { resendAdminInvite } from "@/server/services/users";
  */
 export const POST = authedRoute(async (_request, { context, params }) => {
   const { id } = await params;
-  deliverInDevelopment(
+  await deliverNotification(
     "admin invite",
     await resendAdminInvite(context, id, serverEnv().SITE_BASE_URL),
   );

@@ -1,20 +1,52 @@
 import "server-only";
-import { serverEnv } from "../env";
+import { adminInvite, learnerInvite, passwordReset, type MailMessage } from "../mail/templates";
+import { sendMail } from "../mail/transport";
 import type { Notification } from "../services/users";
 
 /**
- * Where invite and reset links go until email exists (B6.2).
+ * Turning a notification into an email (B6.2).
  *
- * Logged in local development only, so the whole flow can be walked without a mail provider.
- * Never anywhere else: an invite link in a log file is a live credential, and a deployed log
- * is read by more people and kept for longer than anyone writing this line expects.
+ * Until now this logged the link in local development and did nothing anywhere else, which was
+ * honest about there being no email. There is now a template for each kind and a transport to
+ * hand it to; what is still missing is a provider (B6.1), and the transport says so rather than
+ * pretending.
  *
- * The response never carries the link either, however convenient that would be for testing.
- * An API that hands the caller a link for somebody else's account is an account-takeover
- * endpoint wearing a helpful face.
+ * ## Why a failure here does not fail the request
+ *
+ * Every caller has already committed its transaction: the learner exists, the invite token
+ * exists, the activity line is written. If the mail cannot go out, undoing all of that would be
+ * worse than not sending it \u2014 the administrator would see "something went wrong", with an
+ * account that may or may not exist, and no way to tell.
+ *
+ * So a send failure is **logged as an error and swallowed**, and the product already has the
+ * answer for it: "Resend invite" (B3.5) and "Send reset link" exist on every account screen. An
+ * administrator who hears nothing arrived can press the button; nobody is stuck.
+ *
+ * The one thing this must never do is fail *silently* \u2014 hence the error log, which names the
+ * kind and the recipient but **never the link**. A link in a log is a live credential.
  */
-export function deliverInDevelopment(what: string, notification: Notification | null): void {
+
+const templates = {
+  "learner invite": learnerInvite,
+  "admin invite": adminInvite,
+  "password reset": passwordReset,
+  "admin password reset": passwordReset,
+} satisfies Record<string, (data: { name: string; link: string }) => MailMessage>;
+
+export type NotificationKind = keyof typeof templates;
+
+export async function deliverNotification(
+  kind: NotificationKind,
+  notification: Notification | null,
+): Promise<void> {
   if (!notification) return;
-  if (serverEnv().APP_ENV !== "local") return;
-  console.log(`[dev] ${what} for ${notification.to}: ${notification.link}`);
+
+  const message = templates[kind]({ name: notification.name, link: notification.link });
+  try {
+    await sendMail({ ...message, to: notification.to });
+  } catch (error) {
+    console.error(
+      `[mail] could not send the ${kind} to ${notification.to}: ${error instanceof Error ? error.message : error}`,
+    );
+  }
 }

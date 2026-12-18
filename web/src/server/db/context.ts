@@ -76,4 +76,27 @@ export async function withAuthContext<T>(
   });
 }
 
+/**
+ * Run `fn` as **nobody at all** (B6.3) — the third and last context.
+ *
+ * The public demo-request form is reachable by anyone, so there is no identity to set. That is
+ * not a gap being papered over: it is the request's actual nature, and the policies already
+ * account for it. `leads_insert` is `WITH CHECK (true)` and `activity_events_insert` permits a
+ * row with `facility_id IS NULL`, both written in B1.3 — so a stranger can file an enquiry and
+ * the feed can record it, and nothing else in the schema opens up by one millimetre.
+ *
+ * It is named for what it is rather than passed off as a plain `db.transaction` in a service,
+ * so that `grep withoutIdentity` lists every place the application talks to the database with
+ * no caller — which should be exactly one, and is worth noticing if it ever becomes two.
+ *
+ * **Reads here see almost nothing**, by design: every SELECT policy tests an identity this
+ * transaction does not have. A query that comes back empty inside here is not a bug to work
+ * around by widening a policy; it is the policy working.
+ */
+export async function withoutIdentity<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  // Nothing is set: no user id, no role, no facility, and deliberately not the auth context,
+  // which B1.3 reserves for signing in. The policies see NULL and fail closed.
+  return db.transaction(async (tx) => fn(tx));
+}
+
 export type { Tx };

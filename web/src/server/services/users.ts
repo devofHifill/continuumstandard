@@ -23,9 +23,16 @@ import { deleteSessionsForUser, issueTokenInTx } from "../repositories/auth";
  * and the activity line that records it (B3.7).
  */
 
-/** What the caller should send, once email delivery exists (B6.2). */
+/**
+ * What the caller should send. B6.2 turns this into one of the templates in `server/mail`.
+ *
+ * `name` is here because every template greets the recipient, and the service holds the user
+ * record anyway — asking the route to fetch it again, after the transaction that created the
+ * account has closed, would be a second query for something we already had.
+ */
 export interface Notification {
   to: string;
+  name: string;
   link: string;
 }
 
@@ -61,7 +68,7 @@ async function issueInvite(tx: Tx, user: User, baseUrl: string): Promise<Notific
     purpose: "INVITE",
     expiresAt: new Date(Date.now() + TOKEN_LIFETIME_MS.INVITE),
   });
-  return { to: user.email, link: `${baseUrl}/set-password?token=${token}` };
+  return { to: user.email, name: user.name, link: `${baseUrl}/set-password?token=${token}` };
 }
 
 /**
@@ -300,7 +307,7 @@ export async function sendAdminPasswordReset(
       expiresAt: new Date(Date.now() + TOKEN_LIFETIME_MS.RESET),
     });
 
-    return { to: admin.email, link: `${baseUrl}/reset-password?token=${token}` };
+    return { to: admin.email, name: admin.name, link: `${baseUrl}/reset-password?token=${token}` };
   });
 }
 
