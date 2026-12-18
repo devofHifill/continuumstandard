@@ -1,25 +1,30 @@
 import "server-only";
 import { mailEnv, serverEnv } from "../env";
 import { headerSafe, type MailMessage } from "./templates";
+import { postmarkTransport, resendTransport } from "./providers";
 
 /**
  * Sending the mail (B6.2's seam; the provider itself is B6.1).
  *
- * BD9 agreed "Postmark **or** Resend" \u2014 which is to say the provider is not chosen yet, and
+ * BD9 agreed "Postmark **or** Resend" — which is to say the provider is not chosen yet, and
  * B6.1 also needs DNS on the client's domain for SPF and DKIM. Neither is something this layer
- * can decide, so what exists here is the seam, with two honest implementations:
+ * can decide, so what exists here is the seam, with four implementations:
  *
- * - **log** \u2014 writes the message to the server log. Local development only.
- * - **none** \u2014 refuses, naming what is missing.
+ * - **log**      — writes the message to the server log. Local development only.
+ * - **none**     — refuses, naming what is missing.
+ * - **postmark** — real delivery (B6.1, `./providers`).
+ * - **resend**   — real delivery (B6.1, `./providers`).
  *
- * Adding the real provider is one function satisfying `MailTransport`, selected by name below.
- * Nothing above this file changes when it arrives, which is the point of writing it this way
- * rather than calling an SDK from the places that need to send something.
+ * **Both providers exist and this file still chooses neither**, which is what the seam was for.
+ * `MAIL_TRANSPORT` names one; nothing above this file knows which, and the client's answer is an
+ * environment change rather than a development task. Writing it this way rather than calling an
+ * SDK from each place that sends something is what made that possible: adding the real
+ * providers touched this switch and one new file, and no caller at all.
  */
 
 export interface Envelope extends MailMessage {
   to: string;
-  /** Where a human reply should go \u2014 set for the lead notification, so a reply reaches them. */
+  /** Where a human reply should go — set for the lead notification, so a reply reaches them. */
   replyTo?: string;
 }
 
@@ -54,7 +59,7 @@ export const logTransport: MailTransport = {
 /**
  * No delivery at all, loudly.
  *
- * The alternative \u2014 quietly dropping the message \u2014 would make "add a learner" look like it
+ * The alternative — quietly dropping the message — would make "add a learner" look like it
  * worked while that learner waited for an email that was never attempted. A caller that can
  * carry on without delivery catches this; one that cannot, does not.
  */
@@ -75,6 +80,10 @@ export function transport(): MailTransport {
       return logTransport;
     case "none":
       return noTransport;
+    case "postmark":
+      return postmarkTransport;
+    case "resend":
+      return resendTransport;
   }
 }
 

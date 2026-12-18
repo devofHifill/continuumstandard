@@ -241,9 +241,16 @@ What the frontend should know when it wires the real form up in B7:
 
 Four templates live in `web/src/server/mail/templates.ts` — learner invite, admin invite,
 password reset, and the demo-request notification — each returning a subject, a plain-text body
-and an HTML body. Nothing above them knows which provider sends the mail, because none is
-chosen yet: BD9 says "Postmark **or** Resend", and the sending domain needs SPF and DKIM records
-on the client's DNS (B6.1).
+and an HTML body. Nothing above them knows which provider sends the mail — and that is still
+true now that **both** providers exist (`web/src/server/mail/providers.ts`, B6.1). BD9 said
+"Postmark **or** Resend" and the choice is the client's, so neither is chosen in code:
+`MAIL_TRANSPORT` names one, and switching is that line and nothing else.
+
+**What is still outstanding, and it is not code.** The mail account itself, and SPF and DKIM
+records on `thecontinuumstandard.com`. Until those exist, mail is *sent and then binned* by the
+recipient's server — which looks exactly like success, so `npm run check:env` prints the
+sending domain and says so rather than showing a green tick. B6.1 is not finished until a real
+message has arrived somewhere.
 
 What a reviewer of the frontend needs to know:
 
@@ -257,6 +264,19 @@ What a reviewer of the frontend needs to know:
   arrived, pressing it issues a fresh link and invalidates the old one.
 - **`POST /auth/password-reset` still answers identically** whether or not the address exists,
   and sends nothing when it does not. Verified byte-for-byte.
+- **A failed send is never retried automatically.** A timeout does not tell you whether the
+  message went out, and Postmark's single-send endpoint has no idempotency key — so a retry
+  that guessed wrong would issue a *second live invite link* or a duplicate password reset. The
+  remedy is a person pressing *Resend invite*, which is also the only remedy that can be
+  explained to the administrator waiting for it.
+- **No open or click tracking.** Postmark's `TrackOpens` is off and `TrackLinks` is `None`. A
+  tracking pixel would report when a named person read a message about their own account, which
+  is not something this product needs to know (and `docs/DATA_RETENTION.md` would have to
+  declare it).
+- **Setting a provider makes the configuration fail loudly if it is incomplete.** `MAIL_API_KEY`
+  and `MAIL_FROM` become required in the environment schema, so a deployment that names a
+  provider without a key fails at start-up and in `check:env`, instead of looking healthy right
+  up until somebody adds their first learner.
 
 **Captions** are a WebVTT file on `ScenarioVideo.captionsUrl`. The player shows a CC toggle when one exists. The current file is a placeholder, and real captions must come with each client video (accessibility requirement).
 

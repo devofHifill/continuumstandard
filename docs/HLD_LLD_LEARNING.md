@@ -1920,6 +1920,165 @@ primitive.
 
 ---
 
+### 5.29 Building both when the decision is not yours (B6.1) 🛠 Built
+
+B6.1 was "pick an email provider and set up the sending domain". It had been blocked for weeks,
+and it is worth being precise about *what* was blocking it, because the answer changed what to
+build.
+
+**The decision was never ours to make.** BD9 agreed the category — transactional email — and
+named a pair, "Postmark **or** Resend". Choosing between them is about pricing at this volume and
+whose billing the account sits on. No amount of engineering produces that answer.
+
+So the item sat, and underneath it sat four finished templates (B6.2) and a transport seam with
+nothing real behind it. "Blocked on the provider decision" had quietly come to mean two different
+things at once: *we do not know which provider*, and *we have not written any provider code*. Only
+the first was actually true of the client.
+
+#### Separating the two
+
+**Both are implemented.** Neither is chosen. `MAIL_TRANSPORT=postmark|resend` names one, and the
+client's eventual answer is an environment variable rather than a development task.
+
+```ts
+export function transport(): MailTransport {
+  switch (mailEnv().MAIL_TRANSPORT) {
+    case "log":      return logTransport;      // local only, refuses elsewhere
+    case "none":     return noTransport;       // the default: refuses, says why
+    case "postmark": return postmarkTransport; // B6.1
+    case "resend":   return resendTransport;   // B6.1
+  }
+}
+```
+
+The cost is honest: roughly forty lines will eventually be deleted, because only one provider can
+win. That is the whole price. What it buys is that the remaining blocker is exactly what it says
+on the tin — an account and two DNS records — with no development hiding behind it.
+
+**This is only worth doing when the options are cheap and the seam already exists.** Two
+forty-line HTTP clients behind an interface that was designed for them, yes. Two database engines,
+two video providers, two auth systems — no: there the "both" option costs more than the wait, and
+the right move is to escalate the decision instead. The test is whether building both is cheaper
+than the *delay*, not whether it is cheap.
+
+#### Why no SDK
+
+Both providers publish one. Neither is used, and that is a choice rather than laziness: a
+dependency and its transitive tree, for a single POST, in a codebase that sends four kinds of
+message. More to the point, an SDK hides the part actually worth seeing — what happens when the
+send fails. That is the whole reason this is a transport and not a `fetch` at each call site.
+
+#### Checking it against the service, not the documentation
+
+The field names came from the docs. That is a starting point, not verification — so:
+
+> Postmark publishes a server token, `POSTMARK_API_TEST`, that validates a request and delivers
+> nothing.
+
+The exact body the transport builds was captured out of a test, posted to `api.postmarkapp.com`
+with that token, and came back:
+
+```json
+{"ErrorCode":0,"Message":"Test job accepted","MessageID":"24bf58a4-...","To":"test@blackhole.postmarkapp.com"}
+```
+
+Every field name accepted by the service itself. **Resend has no equivalent**, so its field names
+rest on their reference page alone — and that asymmetry is recorded rather than averaged away.
+If the client picks Resend, its first real send is also its first proof.
+
+#### Two error envelopes, read off the real services
+
+Both providers' error shapes were obtained for free — Postmark's with the test token, Resend's by
+presenting an invalid key, since a rejected key needs no account:
+
+```json
+Postmark  {"ErrorCode":300,"Message":"Invalid 'From' address: 'not-an-address'."}
+Resend    {"message":"API key is invalid","name":"validation_error","statusCode":401}
+```
+
+Capitalised in one, lowercase in the other. Worth the two requests: **Resend's own error reference
+lists statuses and `type` names and never shows the envelope at all**, so those field names would
+otherwise have been invented. Both real responses are now pinned into the tests as fixtures, which
+is a different thing from a plausible-looking fixture written from memory.
+
+`reason()` reads either shape and falls back to the raw text, because a provider having a bad day
+answers 502 with an HTML error page — and `response.json()` on that throws a parse error that
+says nothing whatsoever about what went wrong.
+
+#### The field that is still a guess, written down as one
+
+Resend's reference page describes a reply-to field and renders without its name. The only place
+their own documentation spells it is a note about template precedence: `reply_to`. That is what is
+sent — the rest of their API is snake_case, so it is likely rather than a coin flip — and it
+cannot be confirmed without a valid key.
+
+The consequence of being wrong is small and known: a lead notification loses its Reply-To, so
+replying reaches the From address instead of the enquirer. It is written into the code, the tests
+and the tracker **because that is exactly the kind of detail somebody rediscovers in six months**,
+wondering why a reply went to the wrong place. A known unknown costs a comment. An unknown unknown
+costs an afternoon.
+
+#### Deliberately no retry
+
+A timeout does not tell you whether the message was sent. Postmark's single-send endpoint has no
+idempotency key, so retrying a request that actually succeeded sends a second copy — and for
+these four templates, a second copy means **a second live invite link** or a duplicate password
+reset. Worse than a missing one.
+
+The remedy is a person: *Resend invite* has existed since B3.5, and a failed lead notification
+leaves the lead itself stored and visible in the admin area. Not every failure needs an automatic
+recovery; some need a button and somebody to press it.
+
+#### Any 2xx counts as sent
+
+Postmark documents 200. Resend's reference states no success code at all. Requiring an exact
+number would mean guessing at one provider's behaviour — and a client that rejected a 201 as a
+failure would have the caller log an error about a message that was delivered perfectly well.
+
+#### Failing at start-up instead of at the first invite
+
+Naming a provider now makes `MAIL_API_KEY` and `MAIL_FROM` **required**, enforced in the schema
+rather than at the point of sending:
+
+```ts
+}).superRefine((value, ctx) => {
+  const needsProvider = value.MAIL_TRANSPORT === "postmark" || value.MAIL_TRANSPORT === "resend";
+  if (needsProvider && !value.MAIL_API_KEY) { /* ... names the variable and the provider */ }
+  if (needsProvider && !value.MAIL_FROM)    { /* ... and mentions SPF and DKIM */ }
+});
+```
+
+The alternative is a deployment that looks healthy right up until somebody adds their first
+learner. `npm run check:env` now reports:
+
+```
+✗ Invalid email environment (APP_ENV=local):
+  MAIL_API_KEY: is required when MAIL_TRANSPORT=postmark
+```
+
+#### The check a green tick cannot give you
+
+SPF and DKIM live in the client's DNS. Nothing in this repository can see them, and mail from an
+unverified domain is **sent, accepted, and then binned** by the recipient's server — which looks
+precisely like success. So `check:env` refuses to let a valid configuration imply delivery:
+
+```
+→ Check SPF and DKIM for thecontinuumstandard.com name resend.
+  Unverified, the mail sends and is then binned by the recipient.
+```
+
+That is why B6.1 is 🟨 and not ✅. The code is done; the item is not, and it will not be until a
+real message arrives somewhere.
+
+#### Proving the tests bite
+
+Field names are the one thing a type checker cannot help with — `TextBody` and `Text_Body` are
+both perfectly good strings. So the assertions were checked by breaking the code: renaming
+`reply_to` to `replyTo` and `TextBody` to `Text_Body` failed **exactly two assertions, and only
+those**. Before that mutation, those tests were a hope.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -2231,6 +2390,12 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 174 | 2026-12-18 | LLD | `rate_limit_attempts` keeps an **unsalted** hash, and the answer to that is a short retention period rather than a stronger hash | The limiter depends on the same address producing the same bucket next time, so salting would destroy the mechanism. Calling it a pseudonym rather than anonymisation is the honest description | Salting (breaks the limiter); storing the address in the clear (a log of who signed in from where); an in-process Map (BD13 — not shared across instances) |
 | 175 | 2026-12-18 | LLD | `rate_limit_attempts` gets RLS with **permissive** policies and no `UPDATE` policy, plus the `UPDATE` grant revoked | There is nothing to scope by — no facility, no user, just a hash — and the limiter runs before any identity exists, so a fail-closed policy would fail closed on every sign-in. The value is a checkable invariant and a genuine `UPDATE` refusal, not isolation; both locks are kept because RLS refuses an update silently (`UPDATE 0`) while a missing grant raises | `USING (false)` (breaks the limiter); leaving it exempt (BD5's rule then has an exception a reviewer must know); a SECURITY DEFINER wrapper (more surface for no gain) |
 | 176 | 2026-12-18 | LLD | The "every table has RLS" invariant is guarded by a test that reads the **migration SQL**, not the database | A test needing Postgres cannot run in CI, and the mistake is made when the migration is written — so this catches it on the pull request rather than after a deployment. Proven by deleting `0006` and watching exactly three assertions fail | A live check against `pg_class` (needs a database in CI); a deploy-time script (finds it too late); trusting review (this gap survived four migrations of review) |
+| 177 | 2026-12-18 | HLD | **Implement both mail providers and let `MAIL_TRANSPORT` choose**, rather than waiting for BD9's answer | The decision is the client's — their account, their billing — so no engineering produces it. Meanwhile "blocked on the provider choice" had quietly also come to mean "blocked on writing provider code", and only the first was true of the client. Two ~40-line HTTP clients behind a seam built for them cost less than the delay | Wait for the answer (indefinite, and the templates sit unused); pick one and migrate later (makes the client's commercial decision for them); a generic SMTP client (loses deliverability reporting and both providers' APIs are easier). **Only defensible because the options are cheap** — two database engines or two video providers would not be |
+| 178 | 2026-12-18 | LLD | **No SDK for either provider** — one `fetch` each | A dependency and its transitive tree for a single POST, in a codebase that sends four kinds of message; and an SDK hides the failure handling that is the entire reason a transport exists | Official SDKs (less code, more supply chain, and the retry/error semantics become someone else's undocumented choice) |
+| 179 | 2026-12-18 | LLD | **Never retry a failed send automatically** | A timeout does not say whether the message went out, and Postmark's single-send endpoint has no idempotency key — so a wrong guess issues a *second live invite link* or a duplicate password reset. Worse than a missing one | Retry with backoff (risks duplicate credentials); a queue with idempotency keys (correct, and far beyond Phase 1). The remedy is the human "Resend invite" button that has existed since B3.5 |
+| 180 | 2026-12-18 | LLD | **Treat any 2xx as a successful send** | Postmark documents 200 and Resend's reference states no success code at all, so an exact-match check would mean guessing at one provider's behaviour — and rejecting a 201 would log an error about mail that was delivered perfectly well | Match 200 only (brittle against an undocumented change); parse the body for a message id (Postmark and Resend disagree on its name) |
+| 181 | 2026-12-18 | LLD | **`MAIL_API_KEY` and `MAIL_FROM` are required by the schema once a provider is named**, not checked at send time | A deployment that names a provider without a key otherwise looks healthy right up until somebody adds their first learner. `check:env` and start-up both fail instead | Check at the first send (fails late, in front of an administrator); make them always required (breaks local development, tests and the client preview, none of which have a mail account) |
+| 182 | 2026-12-18 | LLD | **One `MAIL_API_KEY` for whichever provider is live**, not `POSTMARK_SERVER_TOKEN` and `RESEND_API_KEY` side by side | Only one provider can be in use at a time, and two names invite the deployment where both are set and the wrong one silently wins | A variable per provider (clearer at a glance, and creates a configuration that is ambiguous rather than invalid) |
 
 ---
 
@@ -2238,6 +2403,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **"Blocked on a decision" can quietly mean two things.** B6.1 was waiting on the client's provider choice *and* on nobody having written any provider code — and only the first was ever the client's. Separating them was most of the work: build both, let an environment variable choose, and the remaining blocker is exactly what it claims to be. Worth doing only when both options are cheap and the seam exists; otherwise escalate the decision instead |
+| 2026-12-18 | **Free verification exists more often than you look for it.** Postmark publishes a test token that validates a request and delivers nothing; Resend's error envelope comes back from an invalid key, which needs no account. Two requests turned "the field names match the docs" into "the service accepted these field names" — and caught that Resend's own error reference never shows its envelope at all |
+| 2026-12-18 | **A type checker cannot tell `TextBody` from `Text_Body`.** Both are strings. Assertions about an external API's field names are worthless until you break the code and watch them go red — two mutations, exactly two failures |
+| 2026-12-18 | **Record the field you are guessing at, in the code, as a guess.** Resend's published reference renders its reply-to field without a name; `reply_to` is a very good inference and still an inference. A known unknown costs a comment next to the line; an unknown unknown costs somebody an afternoon in six months wondering why a reply went to the wrong address |
+| 2026-12-18 | **A valid configuration is not a working one.** SPF and DKIM live in someone else's DNS, and unverified mail is sent, accepted and then binned — which looks exactly like success. Where a check genuinely cannot see the thing that matters, the honest output is a sentence saying so, not a green tick |
 | 2026-12-18 | **A default that grants is safe to forget; a default that protects does not exist.** `ALTER DEFAULT PRIVILEGES` gives every new table to the app role automatically, and Postgres has no equivalent for enabling RLS — so new tables inherited access by default and protection never. The remedy is not to drop the convenience but to make the thing you must remember fail loudly when forgotten |
 | 2026-12-18 | **"Applied successfully" means the tool did what it decided to do, not what you wanted.** `db:migrate` reported success and applied nothing, because Drizzle orders by the journal's `when` and this journal is already out of sequence — a new entry at `previous + 1` landed in the past and was skipped silently. Reading `relrowsecurity` back out of the database was the only check that counted |
 | 2026-12-18 | **Delete the fix and watch the test go red, or you have only proven it passes.** A guard written for a specific mistake is worth nothing until it has failed for that mistake — and it wants a guard of its own, since a regex that stops matching makes every assertion pass vacuously over an empty list |

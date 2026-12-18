@@ -45,6 +45,15 @@ for (const [what, schema] of [
             ? "    \u2192 Mail goes to the server log. Local development only \u2014 it refuses to run elsewhere."
             : `    \u2192 Mail goes out through ${t}.`,
       );
+      // Being configured is not the same as arriving. SPF and DKIM live in the client's DNS and
+      // nothing here can see them, so the one thing this script can do is refuse to let a green
+      // tick imply that mail is landing in inboxes (B6.1).
+      if (t === "postmark" || t === "resend") {
+        console.log(
+          `    \u2192 Check SPF and DKIM for ${process.env.MAIL_FROM?.split("@")[1] ?? "the sending domain"} ` +
+            `name ${t}. Unverified, the mail sends and is then binned by the recipient.`,
+        );
+      }
     }
     if (what === "video hosting") {
       const configured = Boolean(process.env.MUX_SIGNING_KEY_ID && process.env.MUX_SIGNING_PRIVATE_KEY);
@@ -70,6 +79,7 @@ for (const [what, schema] of [
 function show(key: string, value: unknown): string {
   if (key === "DATABASE_URL") return redact(String(value));
   if (key === "MUX_SIGNING_PRIVATE_KEY") return `set (${String(value).length} characters, not shown)`;
+  if (key === "MAIL_API_KEY") return `set (${String(value).length} characters, not shown)`;
   return String(value);
 }
 

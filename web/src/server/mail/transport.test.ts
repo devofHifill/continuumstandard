@@ -97,3 +97,53 @@ describe("sendMail", () => {
     env.transport = "log";
   });
 });
+
+describe("choosing a provider (B6.1)", () => {
+  it("routes each provider name to its own transport", async () => {
+    // BD9 named a pair and chose neither, so both exist and this switch is the whole of picking
+    // one. Nothing above this file knows which is live.
+    const { postmarkTransport, resendTransport } = await import("./providers");
+    env.transport = "postmark";
+    expect(transport()).toBe(postmarkTransport);
+    env.transport = "resend";
+    expect(transport()).toBe(resendTransport);
+    env.transport = "log";
+  });
+});
+
+describe("what the environment schema will not allow", () => {
+  it("refuses a provider with no API key, at start-up rather than at the first invite", async () => {
+    const { mailEnvSchema } = await import("../env.schema");
+    for (const t of ["postmark", "resend"]) {
+      const result = mailEnvSchema.safeParse({ MAIL_TRANSPORT: t, MAIL_FROM: "a@b.test" });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error?.issues)).toContain("MAIL_API_KEY");
+    }
+  });
+
+  it("refuses a provider with no From address", async () => {
+    const { mailEnvSchema } = await import("../env.schema");
+    const result = mailEnvSchema.safeParse({ MAIL_TRANSPORT: "resend", MAIL_API_KEY: "re_x" });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("SPF and DKIM");
+  });
+
+  it("accepts a provider that is fully configured", async () => {
+    const { mailEnvSchema } = await import("../env.schema");
+    const result = mailEnvSchema.safeParse({
+      MAIL_TRANSPORT: "postmark",
+      MAIL_API_KEY: "token",
+      MAIL_FROM: "noreply@thecontinuumstandard.com",
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.MAIL_MESSAGE_STREAM).toBe("outbound");
+  });
+
+  it("still lets local development run with nothing configured at all", async () => {
+    const { mailEnvSchema } = await import("../env.schema");
+    // The key requirement applies to providers only: `log` and `none` must keep working on a
+    // laptop, or every test and the client preview would need a mail account.
+    expect(mailEnvSchema.safeParse({ MAIL_TRANSPORT: "log" }).success).toBe(true);
+    expect(mailEnvSchema.safeParse({}).success).toBe(true);
+  });
+});

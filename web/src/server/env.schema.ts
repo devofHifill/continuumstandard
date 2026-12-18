@@ -142,13 +142,17 @@ export const mailEnvSchema = z.object({
   /**
    * How mail leaves this deployment.
    *
-   * `log`  — write it to the server log; local development only, and enforced as such.
-   * `none` — do not send, and raise when something tries. The default, because a deployment
-   *          that has not configured mail has not configured mail.
+   * `log`      — write it to the server log; local development only, and enforced as such.
+   * `none`     — do not send, and raise when something tries. The default, because a deployment
+   *              that has not configured mail has not configured mail.
+   * `postmark` — Postmark's Email API (B6.1).
+   * `resend`   — Resend's send endpoint (B6.1).
    *
-   * The provider values arrive with B6.1.
+   * **Both providers are built and neither is chosen** — BD9 named the pair and the decision is
+   * the client's, since it is their account and their domain. Setting this is the whole of
+   * switching between them; see `mail/providers.ts`.
    */
-  MAIL_TRANSPORT: z.enum(["log", "none"]).default("none"),
+  MAIL_TRANSPORT: z.enum(["log", "none", "postmark", "resend"]).default("none"),
 
   /**
    * The From address. Must be on a domain whose SPF and DKIM records name the provider, or the
@@ -158,6 +162,44 @@ export const mailEnvSchema = z.object({
 
   /** Where demo-request notifications go (B6.3). Several addresses, comma-separated. */
   MAIL_LEADS_TO: z.string().trim().min(1).optional(),
+
+  /**
+   * The provider's API key — Postmark's server token, or Resend's `re_…` key.
+   *
+   * One variable for either provider rather than `POSTMARK_SERVER_TOKEN` and `RESEND_API_KEY`
+   * side by side, because only one can be in use at a time and two names invite the deployment
+   * where both are set and the wrong one is live.
+   */
+  MAIL_API_KEY: z.string().trim().min(1).optional(),
+
+  /**
+   * Postmark's message stream. Ignored by Resend, which has no equivalent.
+   *
+   * `outbound` is Postmark's default transactional stream. It is named explicitly because the
+   * alternative is a reset email classified as a broadcast and filtered as bulk.
+   */
+  MAIL_MESSAGE_STREAM: z.string().trim().min(1).default("outbound"),
+}).superRefine((value, ctx) => {
+  // Checked here rather than at the first send, so `check:env` and the server's own start-up
+  // both fail on an incomplete configuration. The alternative is a deployment that looks healthy
+  // until somebody adds their first learner.
+  const needsProvider = value.MAIL_TRANSPORT === "postmark" || value.MAIL_TRANSPORT === "resend";
+  if (needsProvider && !value.MAIL_API_KEY) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["MAIL_API_KEY"],
+      message: `is required when MAIL_TRANSPORT=${value.MAIL_TRANSPORT}`,
+    });
+  }
+  if (needsProvider && !value.MAIL_FROM) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["MAIL_FROM"],
+      message:
+        `is required when MAIL_TRANSPORT=${value.MAIL_TRANSPORT}, and must be on a domain whose ` +
+        `SPF and DKIM records name the provider`,
+    });
+  }
 });
 
 export type MailEnv = z.infer<typeof mailEnvSchema>;
