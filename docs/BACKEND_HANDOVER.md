@@ -61,6 +61,16 @@ Two consequences worth knowing if you change the contract:
 - **The success envelope's single key is load-bearing.** Each method unwraps the key its endpoint
   returns (`{ items }`, `{ item }`, `{ summary }`, `{ facility }`, …). Renaming one is a breaking
   change that no type checker will catch, because both sides are `unknown` at the wire.
+- **Reads scoped to the caller take no id, deliberately** (B7.5). `GET /me`, `GET /me/facility`
+  and `GET /me/training…` answer only about whoever is signed in, so none of them needs a rule
+  saying you may not ask about somebody else. If you add a read that a screen only ever requests
+  for the current user, prefer the same shape — `GET /me/…` — over an id-taking route plus an
+  authorisation check. `GET /me/facility` exists precisely because the id-taking alternative
+  would have needed a second rule: the sidebar shows the facility name to **learners**, and the
+  server's facility-scoping helper requires an admin.
+- **`GET /modules` is not `/admin/modules`.** The admin one is the Super Admin's content list and
+  refuses everybody else; `GET /modules` is what a Facility Admin's assignment picker reads, and
+  returns ACTIVE modules only — the set `assignTraining` accepts.
 
 **Built and verified: auth (B2), accounts & facilities (B3) and the whole training and learning API (B4) — content and publishing, assignments, the scenario player, progress, the knowledge check, the learner views, and the facility and platform reports** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the

@@ -14,7 +14,7 @@ import type { ModuleEditBundle, ModuleRow, VideoInput } from "@/lib/data/service
 import { withRequestContext, type RequestContext, type Tx } from "../db/context";
 import { isForeignKeyViolation } from "../db/errors";
 import { ID_PREFIXES, newId } from "../db/ids";
-import { requireSuperAdmin } from "../http/guards";
+import { requireAdmin, requireSuperAdmin } from "../http/guards";
 import * as activity from "../repositories/activity";
 import * as content from "../repositories/content";
 import { toPlayableVideo } from "../media/playable";
@@ -125,6 +125,23 @@ async function withContentIntegrity<T>(fn: () => Promise<T>): Promise<T> {
 export async function listModules(ctx: RequestContext): Promise<ModuleRow[]> {
   requireSuperAdmin(ctx);
   return withRequestContext(ctx, (tx) => content.listModuleRows(tx));
+}
+
+/**
+ * The modules a Facility Admin can choose from when assigning training (B7.5).
+ *
+ * `listModules` above is the Super Admin's content list and refuses everybody else, which left
+ * the assignment picker with no endpoint it was allowed to call. This one is readable by any
+ * admin and shows only ACTIVE modules, because `assignTraining` rejects DRAFT and DISABLED
+ * ones — offering a choice the next request refuses is worse than not offering it.
+ *
+ * A Super Admin sees everything, matching the content list they already have.
+ */
+export async function listAssignableModules(ctx: RequestContext): Promise<TrainingModule[]> {
+  requireAdmin(ctx);
+  return withRequestContext(ctx, (tx) =>
+    content.listModules(tx, { activeOnly: ctx.role !== "SUPER_ADMIN" }),
+  );
 }
 
 export async function getModuleForEdit(ctx: RequestContext, id: string): Promise<ModuleEditBundle> {

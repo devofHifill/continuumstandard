@@ -94,6 +94,23 @@ export async function findModule(tx: Tx, id: string): Promise<TrainingModule | u
 }
 
 /**
+ * The modules themselves, without `listModuleRows`' five correlated sub-selects (B7.5).
+ *
+ * `activeOnly` is what a Facility Admin picking training to assign sees: a DRAFT module is
+ * unfinished and a DISABLED one has been withdrawn, and `assignTraining` refuses both anyway.
+ * Filtering here means the picker cannot offer a choice the next call rejects.
+ */
+export async function listModules(
+  tx: Tx,
+  options: { activeOnly: boolean },
+): Promise<TrainingModule[]> {
+  const rows = options.activeOnly
+    ? await tx.select().from(trainingModules).where(eq(trainingModules.status, "ACTIVE"))
+    : await tx.select().from(trainingModules);
+  return rows.map(toModule);
+}
+
+/**
  * The content list (F5). Five numbers per module, each a correlated sub-select.
  *
  * Outer columns are written `${trainingModules}.id`, not `${trainingModules.id}`: inside a

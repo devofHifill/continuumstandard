@@ -37,10 +37,8 @@ export function ProfileClient() {
 }
 
 function DetailsCard({ session }: { session: Session }) {
-  const user = useQuery(`me:${session.userId}`, () => data.getUser(session.userId));
-  const facility = useQuery(`facility:${session.facilityId}`, () =>
-    session.facilityId ? data.getFacility(session.facilityId) : Promise.resolve(null),
-  );
+  const user = useQuery(`me:${session.userId}`, () => data.getMyProfile());
+  const facility = useQuery(`facility:${session.facilityId}`, () => data.getMyFacility());
 
   return (
     <Card>

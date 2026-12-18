@@ -91,15 +91,6 @@ export function validToken(token: string, purpose: AuthTokenPurpose) {
   return { record, user };
 }
 
-/**
- * Tenant scoping — the frontend copy of the rule the real API must enforce
- * (docs/HLD_LLD_LEARNING.md §5.3). Super Admin sees every facility; everyone else
- * only their own. The facility always comes from the session, never from the caller.
- */
-export function inScope(session: Session, facilityId: ID | null): boolean {
-  return session.role === "SUPER_ADMIN" || facilityId === session.facilityId;
-}
-
 /** Out-of-scope records look exactly like missing ones: 404, not 403. */
 export function notFound(what: string): never {
   throw new ServiceError("NOT_FOUND", `${what} not found.`);

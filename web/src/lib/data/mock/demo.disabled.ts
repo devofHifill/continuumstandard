@@ -63,6 +63,10 @@ export function getNetworkFailure(): boolean {
   return false;
 }
 
+export function resetDemoData(): Promise<void> {
+  return absent("resetDemoData");
+}
+
 export function setNetworkFailure(): void {
   absent("setNetworkFailure");
 }

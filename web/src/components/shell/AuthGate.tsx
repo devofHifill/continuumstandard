@@ -31,7 +31,8 @@ export async function endSession(router: Router, reason: SignOutReason, signOut 
  *                         → signed out, /login?reason=ended  (F2.7)
  *
  * ⚠ This is user experience, not security: anyone can edit browser code. The real API
- * must reject the same requests on the server (see the mock's requireSession/inScope).
+ * must reject the same requests on the server — which it now does: every service in
+ * `server/services` guards its own calls, and row-level security is the backstop underneath.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const session = useSession();

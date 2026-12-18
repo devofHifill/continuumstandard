@@ -527,62 +527,30 @@ export class ApiDataService implements DataService {
     return this.changed(module);
   }
 
-  // ── Not on the real API ───────────────────────────────────────────────────
+  // ── Your own account ──────────────────────────────────────────────────────
   /**
-   * The demo's "Reset data" button, which has nothing to reset here.
+   * The profile page's own record, and the facility the sidebar names (B7.5).
    *
-   * It refuses rather than resolving quietly: a no-op would leave somebody pressing a button and
-   * believing the platform's data had been restored. B7.4 removes the toolbar from deployed
-   * builds and B7.5 takes this off the interface; until then, saying so is the honest behaviour.
+   * Both replaced a by-id read that was only ever passed the session's own id. `GET /me` and
+   * `GET /me/facility` cannot be asked for anybody else's, so neither route needs a rule saying
+   * they must not be — and the facility one works for a learner, where an id-taking route would
+   * have met `resolveFacility`'s admin check.
    */
-  async resetDemoData(): Promise<void> {
-    throw new ServiceError("FORBIDDEN", "Demo data can only be reset in the demo build.");
+  async getMyProfile(): Promise<User> {
+    const { user } = await request<{ user: User }>("GET", "/me");
+    return user;
   }
 
-  // ── Interface methods no screen uses (B7.5 removes them) ───────────────────
-  async listFacilities(): Promise<Facility[]> {
-    throw unused("listFacilities", "listFacilityRows");
+  async getMyFacility(): Promise<Facility | null> {
+    const { facility } = await request<{ facility: Facility | null }>("GET", "/me/facility");
+    return facility;
   }
 
-  async getFacility(): Promise<Facility> {
-    throw unused("getFacility", "getFacilitySummary");
+  /** ACTIVE modules only for a Facility Admin — exactly what `assignTraining` will accept. */
+  async listAssignableModules(): Promise<TrainingModule[]> {
+    const { modules } = await request<{ modules: TrainingModule[] }>("GET", "/modules");
+    return modules;
   }
-
-  async listUsers(): Promise<User[]> {
-    throw unused("listUsers", "listFacilityLearners or listFacilityAdmins");
-  }
-
-  async getUser(): Promise<User> {
-    throw unused("getUser", "getLearnerReport");
-  }
-
-  async listModules(): Promise<TrainingModule[]> {
-    throw unused("listModules", "listModuleRows or listMyTraining");
-  }
-
-  async listAssignments(): Promise<never> {
-    throw unused("listAssignments", "listFacilityAssignments");
-  }
-
-  async listProgress(): Promise<never> {
-    throw unused("listProgress", "listFacilityAssignments or getLearnerReport");
-  }
-}
-
-/**
- * The seven methods no screen calls.
- *
- * They were on the interface before the screens were written and nothing ever needed them —
- * every real view wants a composed row, not a raw list. B7.5 removes them. Until then they
- * **refuse loudly instead of being quietly wrong**: there is no endpoint behind any of them, so
- * a plausible-looking implementation would be an invented one, and a silent empty array is the
- * shape of bug that gets diagnosed as "the facility has no learners".
- */
-function unused(name: string, instead: string): ServiceError {
-  return new ServiceError(
-    "NETWORK",
-    `${name}() has no endpoint and no caller — use ${instead}. It is removed in B7.5.`,
-  );
 }
 
 /** Ids are server-generated and safe, but a path segment is still escaped on principle. */

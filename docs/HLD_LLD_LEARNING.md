@@ -2216,6 +2216,13 @@ invented one**, and a silent empty array is the shape of bug that gets diagnosed
 facility has no learners" by somebody three weeks later. B7.5 removes them from the interface,
 which is the real fix; until then, refusing is the honest placeholder.
 
+> **Correction, written in B7.5.** Three of those seven — `getFacility`, `getUser` and
+> `listModules` — *did* have callers, including one in `AppShell`, which every signed-in page
+> renders. I wrote this list from memory instead of grepping for it, so for a whole phase those
+> three threw on live paths. The reasoning above is still right; it was applied to the wrong
+> list. [§5.32](#532-the-dead-code-list-that-wasnt-b75) is what happened and why nothing
+> looked broken.
+
 #### Verifying it against the real thing
 
 A contract test proves the paths exist. Only a running system proves the response keys, the
@@ -2375,6 +2382,124 @@ driven in a browser:
 
 Which is the same division of labour as B7.1's two checks: one proves a property of the build,
 the other proves the thing still runs. Neither substitutes for the other.
+
+---
+
+### 5.32 The dead-code list that wasn't (B7.5) 🛠 Built
+
+B7.5 was supposed to be a deletion. B7.1 had left seven methods on `DataService` that no screen
+called, each throwing a helpful error, with a comment saying B7.5 would remove them. All that
+remained was to remove them.
+
+The first step was to confirm the list. Not because I doubted it — I had written it — but
+because deleting a method with a caller is the kind of mistake that is cheap to prevent and
+expensive to discover:
+
+```
+getFacility    → AppShell.tsx:116, ProfileClient.tsx:42
+getUser        → ProfileClient.tsx:40
+listModules    → AssignmentsPage.tsx:32
+```
+
+**Three of the seven had callers.** `getFacility` is called by the application shell's sidebar,
+which is on *every signed-in page*. Since B7.1 those calls had been hitting a method that threw.
+
+#### Why nothing looked broken
+
+In API mode the sidebar's facility name was blank on every page, the profile page's Details card
+showed an error, and the assignment picker offered no modules. And yet my B7.1 verification pass
+— which was thorough about the dashboard, the learners list and the progress matrix — reported
+everything working.
+
+Two reasons, and both are worth keeping.
+
+The first is `useQuery`:
+
+```ts
+(error: Error) => !cancelled && setState({ status: "error", error, key }),
+```
+
+A rejected promise becomes an error *state*, not a crash. The sidebar renders
+`facility.data?.name ?? " "` — so a thrown error produced a blank space. No console error, no
+red screen, nothing to notice. **A graceful fallback is also a way of hiding a failure**, and
+the gentler the degradation the longer the bug survives.
+
+The second is that I opened three screens and the bug was on the other three. The sidebar is on
+every page, but a missing facility name in a sidebar is exactly the sort of absence the eye
+does not report.
+
+The irony is pointed: B7.1's own notes argued that the seven methods should throw rather than
+return an empty array, because "a silent empty array is the shape of bug that gets diagnosed as
+'this facility has no learners'". That reasoning was right. It just did not occur to me that
+three of those methods were on live paths, so the loud refusal I was so pleased with was being
+swallowed and turned back into silence one layer up.
+
+**The actual mistake was asserting the list from memory instead of grepping for it.** The grep
+took one command. I had written the same claim into a commit message, a tracker row and a
+learning-doc section before anything checked it.
+
+#### Fixing it by narrowing, not by restoring
+
+The easy repair is to implement the three methods. The better question is why a by-id read was
+there at all, because every call site looked like this:
+
+```tsx
+data.getUser(session.userId)                                      // always my own id
+data.getFacility(session.facilityId)                              // always my own facility
+```
+
+So they became three endpoints that cannot be asked about anybody else:
+
+```
+GET /me            → getMyProfile()
+GET /me/facility   → getMyFacility()
+GET /modules       → listAssignableModules()
+```
+
+This is not shorthand. **A by-id read needs a rule saying you may not ask for somebody else's
+row; a "mine" read cannot be asked the question.** One fewer rule to write, test and remember.
+
+The facility one makes the point concretely. The server's helper for id-scoped facility access
+starts with `requireAdmin(ctx)` — and the sidebar names the facility for **learners** too. A
+`GET /facilities/:id` route would have needed a second authorisation path, written specially for
+the one case that reads a name. Scoping the route to "mine" deleted the problem instead of
+solving it twice.
+
+`GET /modules` exists for a different reason: `/admin/modules` calls `requireSuperAdmin`, so the
+Facility Admin's assignment picker had no endpoint it was permitted to call. The new one returns
+**ACTIVE modules only**, matching what `assignTraining` will accept — a picker that offers a
+choice the next request rejects is a worse failure than a shorter list.
+
+#### What was genuinely dead
+
+Four methods really did have no callers — `listFacilities`, `listUsers`, `listAssignments`,
+`listProgress` — and went from the interface, the API client and the mock. The pattern behind
+all four is the one §5.30 described from the other side: they are **raw lists**, and every real
+screen wanted a composed row. They were designed before the screens existed.
+
+Two more things went with them. `resetDemoData` moved to `mock/demo`, where the rest of the demo
+tooling now lives after B7.4: a method that only one implementation can honestly answer does not
+belong on an interface that is supposed to describe the product. And `inScope`, the mock's
+tenant-scoping helper, became dead the moment the by-id reads did — its callers were exactly the
+methods that had an id to check.
+
+#### Verification, with the filter proved rather than assumed
+
+Against real Postgres, as a Facility Admin: the sidebar names Harbor Light on every page, the
+profile page renders in full, and the picker lists two modules.
+
+Two is only meaningful if it is not simply *all* of them, so:
+
+```
+ DRAFT  | 1
+ ACTIVE | 2
+```
+
+The seed has three modules and the picker showed two. The filter is doing something.
+
+And the other branch, which a single-role pass would have missed: a Super Admin belongs to no
+facility, `getMyFacility()` answers `null`, and the sidebar reads "Platform administration" —
+null as a normal answer rather than an error, handled where it is displayed.
 
 ---
 
@@ -2708,6 +2833,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 193 | 2026-12-18 | LLD | **Alias the mock service away only when the API is in use *and* the demo tools are off** | That is the one configuration that ships, and it is where the mock's seed — and its password — would otherwise be. With the demo tools on, `mock/demo` imports `findByEmail` and `startSession` from the mock service, so a broader rule would break the API-plus-demo-tools combination B7's own verification ran in | Alias whenever the API is in use (breaks that combination); never alias it (the password keeps shipping); make the mock import dynamic (`data` is a synchronous const read during render) |
 | 194 | 2026-12-18 | LLD | **The demo stubs throw rather than returning empty or plausible values** | A demo helper that quietly returns an empty list in a deployed build looks like a working feature with no data — the same reasoning as B7.1's seven callerless methods | Return empty values (quietly wrong); omit the exports and let the import fail at build time (a build error with no explanation of which flag caused it) |
 | 195 | 2026-12-18 | LLD | **`check:bundle` asserts demo tooling is *present* in a demo build, as well as absent in a deployed one** | An alias that accidentally applied to every build would gut the demo the client previews, and the only symptom would be a missing toolbar nobody notices until they are in front of the client. The positive assertion turns a silent failure loud | Check only the deployed case (half a guard); check nothing and rely on review (the bug it catches survived review once already, because the flag made everything look right) |
+| 196 | 2026-12-18 | LLD | **Replace `getUser(id)` and `getFacility(id)` with `getMyProfile()` and `getMyFacility()`, on `GET /me` and `GET /me/facility`** | Every call site passed the session's own ids. A by-id read needs a rule saying you may not ask for somebody else's row; a "mine" read cannot be asked the question. Decisive here: `resolveFacility` calls `requireAdmin`, and the sidebar names the facility for learners too, so an id-taking route would have needed a second authorisation path for the one case that reads a name | Implement `GET /facilities/:id` with a membership check (a second rule for one caller); put `facilityName` in the session (duplicates data that an admin can rename mid-session); drop the facility name from the sidebar (it is how a user knows which facility they are in) |
+| 197 | 2026-12-18 | LLD | **Add `GET /modules` returning ACTIVE modules to any admin** | `/admin/modules` calls `requireSuperAdmin`, so the Facility Admin's assignment picker had no endpoint it was allowed to call. ACTIVE-only because `assignTraining` rejects DRAFT and DISABLED — a picker offering a choice the next request refuses is a worse failure than a shorter list | Widen `/admin/modules` to all admins (a Facility Admin would see drafts they cannot assign); filter client-side (the same drafts, sent over the wire); reuse `listFacilityAssignments` (it holds assigned modules, not assignable ones) |
+| 198 | 2026-12-18 | LLD | **Move `resetDemoData` from `DataService` to `mock/demo`** | It is demo tooling, and only one implementation could ever honestly answer it — the API client's version existed solely to refuse. The interface should describe what the product does; B7.4 had already given the demo tooling its own home | Keep it on the interface (every implementation answers for a button that exists in one build); keep it and let the API version resolve silently (somebody presses "Reset" and believes it worked) |
+| 199 | 2026-12-18 | Process | **Confirm a "no callers" list with a grep before deleting from it** | Three of the seven methods B7.1 recorded as callerless had callers, one of them in `AppShell`, which is on every signed-in page. The claim had already been written into a commit message, a tracker row and a learning-doc section before anything checked it. The grep was one command | Trust the earlier record (it was mine, and it was wrong); rely on `tsc` after deletion (it would have caught these three, but only after the broken state had shipped in B7.1); rely on browser testing (it had already missed them once) |
 
 ---
 
@@ -2715,6 +2844,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **A graceful fallback is also a way of hiding a failure.** Three methods threw on every signed-in page for an entire phase and nothing looked broken, because `useQuery` turns a rejection into an error state and the sidebar renders `facility.data?.name ?? " "`. The blank space was the bug report, and it is not one anybody reads. When a degradation is gentle, ask what it would look like if the call were failing — and whether you could tell |
+| 2026-12-18 | **Verify a "nothing uses this" claim before you act on it, even when the claim is your own.** B7.1's list of seven callerless methods was written from memory; three had callers, including one in the application shell. One grep disproved it. By then the claim was in a commit message, a tracker row and a learning-doc section — a wrong fact propagates into documentation at the speed you write it |
+| 2026-12-18 | **Test coverage of screens is not coverage of shared components.** The bug was in `AppShell`, which every signed-in page renders, yet opening three pages did not reveal it. What a page *contains* is not what a page *tests* — and the most widely rendered component was the least checked, because it is background in every screenshot |
+| 2026-12-18 | **Scoping a read to "mine" removes an authorisation rule instead of adding one.** `getUser(id)` and `getFacility(id)` were only ever passed the caller's own ids, but as by-id routes they would each have needed a rule saying you may not ask for somebody else's — and the facility one would have needed a second rule again, because learners read it and the admin guard refuses them. `GET /me` and `GET /me/facility` cannot be asked the question at all |
+| 2026-12-18 | **A count only means something next to the count it could have been.** The assignment picker showing two modules proves the ACTIVE filter works only once you know the database holds three, one of them a DRAFT. Without that second number, "two modules appeared" is consistent with no filtering at all |
 | 2026-12-18 | **A runtime guard controls behaviour, not contents.** Every demo affordance was correctly hidden behind a flag, and the build with the flag off still shipped the seeded accounts and the shared demo password. `if (!enabled) return null` says what the page does; it says nothing about what the file contains. For anything that must not *exist* in a build — credentials, seed data, internal tooling — the check is to grep the output, not to read the condition |
 | 2026-12-18 | **Measure the artifact before theorising about it, and after.** The whole task started by grepping the built chunks rather than reading the components, which is what revealed that a "finished" feature was not. It also killed my first explanation in one rebuild: I was sure the flags defeated dead-code elimination by being read through an object, and reading them as literals changed precisely nothing. Five minutes of measurement beat a confident mechanism |
 | 2026-12-18 | **Prefer a deterministic build-time swap to an optimiser you are hoping about.** Aliasing the module removes it; trusting a minifier to fold a condition across module boundaries is a bet, and here it was a losing one. When correctness depends on something *not* being in the output, choose the mechanism that makes it true rather than the one that usually makes it true |

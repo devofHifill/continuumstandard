@@ -149,6 +149,9 @@ const CASES: [name: string, run: (s: ApiDataService) => Promise<unknown>][] = [
   ["getPlayback", (s) => s.getPlayback("mod-1")],
   ["submitCheckpointResponse", (s) => s.submitCheckpointResponse("cp-1", "opt-1")],
   ["saveProgress", (s) => s.saveProgress("mod-1", { positionSec: 1, furthestSec: 1 })],
+  ["getMyProfile", (s) => s.getMyProfile()],
+  ["getMyFacility", (s) => s.getMyFacility()],
+  ["listAssignableModules", (s) => s.listAssignableModules()],
   ["getFacilitySummary", (s) => s.getFacilitySummary("fac-1")],
   ["listFacilityLearners", (s) => s.listFacilityLearners("fac-1")],
   ["createLearner", (s) => s.createLearner({ name: "N", email: "a@b.test" }, "fac-1")],
@@ -243,25 +246,3 @@ describe("every request the client makes", () => {
   });
 });
 
-describe("the methods with no endpoint behind them", () => {
-  it.each([
-    "listFacilities",
-    "getFacility",
-    "listUsers",
-    "getUser",
-    "listModules",
-    "listAssignments",
-    "listProgress",
-  ])("%s refuses loudly rather than returning something invented", async (name) => {
-    // A silent empty array here is the shape of bug that gets diagnosed as "this facility has
-    // no learners". B7.5 removes these from the interface.
-    const service = new ApiDataService();
-    const method = service[name as keyof ApiDataService] as () => Promise<unknown>;
-    await expect(method.call(service)).rejects.toThrow(/no endpoint and no caller/);
-  });
-
-  it("refuses to reset demo data instead of pretending it worked", async () => {
-    const service = new ApiDataService();
-    await expect(service.resetDemoData()).rejects.toThrow(/only be reset in the demo build/);
-  });
-});

@@ -1,6 +1,6 @@
 import "server-only";
 import type { AdminInput, FacilityLearnerRow, LearnerInput } from "@/lib/data/service";
-import type { Role, User, UserStatus } from "@/lib/types";
+import type { Facility, Role, User, UserStatus } from "@/lib/types";
 import { createToken, hashToken, TOKEN_LIFETIME_MS } from "../auth/tokens";
 import { withRequestContext, type RequestContext, type Tx } from "../db/context";
 import { ID_PREFIXES, newId } from "../db/ids";
@@ -361,6 +361,36 @@ export async function resendInvite(ctx: RequestContext, id: string, baseUrl: str
  * Not your role or facility either — those are what the whole permission model rests on.
  * The `users_update` policy allows `id = app.current_user_id()`, so this needs no widening.
  */
+/**
+ * The signed-in person's own record (B7.5).
+ *
+ * No id and no guard beyond being signed in: the only row it can return is the caller's own.
+ * The profile page used to ask for a user *by id* and pass its own session's id, which is the
+ * same answer reached by a route that could, in principle, be asked for somebody else's.
+ */
+export async function getMyProfile(ctx: RequestContext): Promise<User> {
+  return withRequestContext(ctx, async (tx) => {
+    const user = await accounts.findUser(tx, ctx.userId);
+    // The session was valid a moment ago, so this means the account was deleted mid-session.
+    if (!user) throw notFound("Your account could not be found.");
+    return user;
+  });
+}
+
+/**
+ * The caller's own facility, or null for a Super Admin who belongs to none (B7.5).
+ *
+ * The sidebar shows the facility's name on every signed-in page, learners included — which is
+ * why this is not `GET /facilities/:id`. `resolveFacility` requires an admin, so an id-taking
+ * route would have had to grow a second authorisation rule for the one case that reads a name.
+ * Scoping the route to "mine" removes the question instead of answering it twice.
+ */
+export async function getMyFacility(ctx: RequestContext): Promise<Facility | null> {
+  if (!ctx.facilityId) return null;
+  const facilityId = ctx.facilityId;
+  return withRequestContext(ctx, (tx) => accounts.findFacility(tx, facilityId));
+}
+
 export async function updateMyProfile(
   ctx: RequestContext,
   input: { name: string; jobTitle?: string },
