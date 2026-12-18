@@ -318,8 +318,8 @@ All of these are older than that baseline, so the app adds no extra limit. One e
 ## 7. Known limitations of the frontend build
 
 - **All data lives in localStorage.** Each browser has its own copy, so two people never see each other's changes. **Reset demo data** in the toolbar restores the seed data.
-- **Emails aren't sent.** Invite and reset links go to a demo "outbox" shown in the toolbar.
-- **The demo toolbar and its one-click account switcher must be removed or disabled in production.** It is hidden on public pages, but present in the app.
+- **Emails aren't sent in the demo build.** Invite and reset links go to a demo "outbox" shown in the toolbar and, for an invited account, as an "Open invite" link on the sign-in page — a live set-password link rendered into a page, which is right for a demo with no mail provider and wrong anywhere else. B6 sends real mail through Postmark or Resend, and B7.4 takes the outbox out of a deployed build.
+- ~~**The demo toolbar and its one-click account switcher must be removed or disabled in production.**~~ **Done (B7.4), and it needed more than the flag.** Both were already hidden behind `NEXT_PUBLIC_DEMO_TOOLS`, but a build with the flag off still *contained* them, the seeded account list and the shared demo password — hiding a branch does not remove a module from the bundle. `next.config.ts` now swaps the demo modules for inert ones at build time, and `npm run check:bundle` fails the build if any demo marker is present with the flag off (or absent with it on). **If you add a demo-only affordance, put it in its own module and add a marker to that check** — a guard nobody extends stops being a guard.
 - **Placeholder content** (D14): the videos, checkpoints, rationales and quiz questions are synthetic and labelled. The sample video is a public test stream.
 - **Public site** (F6): it is a port of the client's static site.
   - Images are hot-linked from Pexels.

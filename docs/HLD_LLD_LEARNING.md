@@ -2240,6 +2240,144 @@ belongs with the test that justifies it, not with the code that makes it possibl
 
 ---
 
+### 5.31 Hiding a thing is not removing it (B7.4) 🛠 Built
+
+The task read like an afternoon's tidying: keep the demo toolbar out of production builds. There
+was already a flag, `NEXT_PUBLIC_DEMO_TOOLS`, and all five demo surfaces already checked it:
+
+```tsx
+if (!DEMO_TOOLS_ENABLED || !hydrated || marketing) return null;
+```
+
+Everything *looked* finished. So the first move was not to write code but to **look at the
+output** — build with the flag off and grep the JavaScript that would reach a browser:
+
+```
+harborlight.test                   1 chunk(s)
+Demo#2026                          1 chunk(s)
+Pick an account to sign in as      1 chunk(s)
+Reset demo data                    1 chunk(s)
+```
+
+Every demo affordance was correctly hidden and every one of them was still **in the bundle** —
+including `Demo#2026`, the password shared by every seeded account, which the real database is
+seeded with too. A production build would have served it to anybody who opened the dev tools.
+
+This is the lesson of the section, and it generalises past this codebase: **a runtime guard
+controls behaviour, not contents.** `if (!enabled) return null` is a statement about what the
+page does. Nothing about it is a statement about what the file contains.
+
+#### Being wrong, and finding out quickly
+
+My first explanation was confident and incorrect. The flags are read through an object:
+
+```ts
+export const DEMO_TOOLS_ENABLED = publicEnv.demoTools;   // publicEnv.dataSource, likewise
+```
+
+Next substitutes `process.env.NEXT_PUBLIC_*` textually at build time, so I reasoned that reading
+it through an object property hid the literal from the minifier and defeated the dead-code
+elimination that would otherwise have dropped the branch. Plausible, mechanical, and testable in
+one rebuild: change the branch to read `process.env.NEXT_PUBLIC_DATA_SOURCE` directly, build,
+grep.
+
+Identical output. The hypothesis was simply wrong, and the five minutes that disproved it were
+the cheapest part of the task — much cheaper than the refactor I would otherwise have talked
+myself into.
+
+The actual reason is duller and was visible all along in the import graph. Five always-shipping
+components do this at the top of the file:
+
+```tsx
+import { DEMO_TOOLS_ENABLED, demoSignIn, listDemoAccounts } from "@/lib/data/mock/demo";
+```
+
+`mock/demo` imports the store, the store imports the seed, and the seed holds the accounts and
+the password. A top-level import pulls a module in whether or not anything ever calls it. No
+amount of cleverness in the condition changes that, because the condition is not what pulls the
+module in.
+
+#### Swapping the module instead of trusting the optimiser
+
+So the fix works at the level where the problem lives — the module graph:
+
+```ts
+const resolveAlias: Record<string, string> = {};
+if (!DEMO_TOOLS) {
+  resolveAlias["@/lib/data/mock/demo"] = "./src/lib/data/mock/demo.disabled.ts";
+  resolveAlias["@/components/DemoToolbar"] = "./src/components/DemoToolbar.absent.tsx";
+  resolveAlias["@/components/demo/DemoAccounts"] = "./src/components/demo/DemoAccounts.absent.tsx";
+}
+```
+
+A build-time alias is **deterministic**. It does not ask a minifier to prove anything, which
+matters directly here because the first attempt did ask exactly that and was wrong. And
+`vitest.config.ts` already aliases `server-only` to a stub, so the technique was already in the
+codebase rather than imported for the occasion.
+
+One component had to be **extracted** first. The sign-in page's account switcher lived inside
+`LoginForm.tsx` as a local function, and a component's JSX ships with the file that holds it —
+so no alias could remove it while it had no module of its own. It moved to
+`components/demo/DemoAccounts.tsx`, which is also the component the handover names explicitly as
+one that "must be removed or disabled in production".
+
+The stubs **throw** rather than returning plausible values, for the same reason B7.1's seven
+unused methods do. A demo helper that quietly returns an empty list in a deployed build looks
+like a working feature with no data.
+
+#### The mock service, which no flag was touching
+
+The demo alias removed the toolbar and the switcher. It did not remove `Demo#2026`, because
+`lib/data/index.ts` imports the mock service directly and unconditionally:
+
+```ts
+export const data: DataService =
+  publicEnv.dataSource === "api" ? new ApiDataService() : new MockDataService();
+```
+
+So that module is aliased too — but **only when the API is in use *and* the demo tools are off**,
+which is the one configuration that ships. Not timidity: with the demo tools on, `mock/demo` is
+the real module and imports `findByEmail` and `startSession` from the mock service, so a broader
+rule would break the API-plus-demo-tools combination that B7's own browser verification ran in.
+**Narrow the condition to the case you mean**, and every other case keeps behaving as it did.
+
+#### Guarding it, in both directions
+
+A fix verified once is a fix that regresses the next time somebody adds a demo affordance. So
+`npm run check:bundle` greps the built chunks — and the interesting part is that it enforces the
+*positive* case too:
+
+- demo tools **off** → no marker may appear. A deployed build must not ship a password.
+- demo tools **on** → every marker *must* appear.
+
+The second is not symmetry for its own sake. An alias that accidentally applied to every build
+would gut the demo the client previews, and the only symptom would be a missing toolbar that
+nobody notices until they are in front of the client. Asserting the positive case turns a silent
+failure into a loud one.
+
+It greps the real output rather than reasoning about the config, precisely because reasoning
+about the config is what failed earlier in this very section.
+
+Proven by pointing it at a demo build while telling it the flag was off: it failed and listed all
+six markers — which is the bug exactly as it stood at the start of B7.4.
+
+#### What a browser added that the grep could not
+
+The grep proves absence. It cannot prove the app still works once the real modules are gone, and
+the stubs are on the sign-in path, which is the worst place for a surprise. So both builds were
+driven in a browser:
+
+- **tools on** — the extracted switcher renders all eleven seeded accounts in their facility
+  groups, with the invited account's "Open invite" link, and one-click sign-in still reaches the
+  dashboard through the moved component.
+- **tools off** — the sign-in page shows only the real form, no toolbar on any page, and ordinary
+  password sign-in and sign-out both work with the stubs live.
+
+Which is the same division of labour as B7.1's two checks: one proves a property of the build,
+the other proves the thing still runs. Neither substitutes for the other.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -2565,6 +2703,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 188 | 2026-12-18 | LLD | **Guard the 50 endpoint paths with a test that reads the App Router's directory layout** | A wrong path or verb type-checks perfectly and fails only when somebody clicks the button. Reading the source rather than the running system means it needs no server or database and runs in CI | Trust the handover document (partly specification, partly record); integration tests per endpoint (slow, needs a database); manual clicking (does not survive a refactor) |
 | 189 | 2026-12-18 | LLD | **The seven callerless interface methods throw, naming the replacement** | There is no endpoint behind any of them, so any implementation would be invented — and a silent empty array is the shape of bug diagnosed as "this facility has no learners" | Return empty arrays (quietly wrong); implement them against new endpoints (building for no caller); remove them now (that is B7.5, and it touches the mock too) |
 | 190 | 2026-12-18 | HLD | **Keep the mock as the default backend; `NEXT_PUBLIC_DATA_SOURCE=api` opts in** | B7.6's success test on staging has not run, and until it has, the build the client previews should be the one known to work. Flipping the default belongs with the test that justifies it | Switch to the API now (the preview breaks if anything is wrong); delete the mock (loses the offline demo, the seeded accounts and BD12's shared contract suite) |
+| 191 | 2026-12-18 | LLD | **Remove demo tooling from deployed builds by aliasing the modules at build time, not by hiding it behind a flag** | Every demo surface was already hidden behind `DEMO_TOOLS_ENABLED`, and the bundle still contained the seeded accounts, the one-click sign-in and the shared demo password. A top-level import pulls a module in whether or not anything calls it, so a runtime guard controls behaviour and never contents | Trust dead-code elimination (measured: it does not happen, and reading the flag as a literal `process.env` expression changed nothing); refactor all five components to dynamic imports (depends on the same elimination, and touches five files instead of one config); accept it as disclosure-only (it included a password) |
+| 192 | 2026-12-18 | LLD | **Extract the sign-in page's account switcher into its own module** | A component's JSX ships with the file that holds it, so while `DemoAccounts` was a local function inside `LoginForm.tsx` no alias could remove it. The handover names this component specifically as one that must be removed in production | Leave it as unreachable dead markup (the flag makes it unreachable, but it is still shipped text); delete it outright (the demo needs it); inline a dynamic import in `LoginForm` (same elimination assumption that had already been disproved) |
+| 193 | 2026-12-18 | LLD | **Alias the mock service away only when the API is in use *and* the demo tools are off** | That is the one configuration that ships, and it is where the mock's seed — and its password — would otherwise be. With the demo tools on, `mock/demo` imports `findByEmail` and `startSession` from the mock service, so a broader rule would break the API-plus-demo-tools combination B7's own verification ran in | Alias whenever the API is in use (breaks that combination); never alias it (the password keeps shipping); make the mock import dynamic (`data` is a synchronous const read during render) |
+| 194 | 2026-12-18 | LLD | **The demo stubs throw rather than returning empty or plausible values** | A demo helper that quietly returns an empty list in a deployed build looks like a working feature with no data — the same reasoning as B7.1's seven callerless methods | Return empty values (quietly wrong); omit the exports and let the import fail at build time (a build error with no explanation of which flag caused it) |
+| 195 | 2026-12-18 | LLD | **`check:bundle` asserts demo tooling is *present* in a demo build, as well as absent in a deployed one** | An alias that accidentally applied to every build would gut the demo the client previews, and the only symptom would be a missing toolbar nobody notices until they are in front of the client. The positive assertion turns a silent failure loud | Check only the deployed case (half a guard); check nothing and rely on review (the bug it catches survived review once already, because the flag made everything look right) |
 
 ---
 
@@ -2572,6 +2715,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **A runtime guard controls behaviour, not contents.** Every demo affordance was correctly hidden behind a flag, and the build with the flag off still shipped the seeded accounts and the shared demo password. `if (!enabled) return null` says what the page does; it says nothing about what the file contains. For anything that must not *exist* in a build — credentials, seed data, internal tooling — the check is to grep the output, not to read the condition |
+| 2026-12-18 | **Measure the artifact before theorising about it, and after.** The whole task started by grepping the built chunks rather than reading the components, which is what revealed that a "finished" feature was not. It also killed my first explanation in one rebuild: I was sure the flags defeated dead-code elimination by being read through an object, and reading them as literals changed precisely nothing. Five minutes of measurement beat a confident mechanism |
+| 2026-12-18 | **Prefer a deterministic build-time swap to an optimiser you are hoping about.** Aliasing the module removes it; trusting a minifier to fold a condition across module boundaries is a bet, and here it was a losing one. When correctness depends on something *not* being in the output, choose the mechanism that makes it true rather than the one that usually makes it true |
+| 2026-12-18 | **Narrow a conditional rule to the case you actually mean.** Aliasing the mock service away for every API build would have broken the API-plus-demo-tools combination used for local verification. Restricting it to "API in use *and* demo tools off" — the configuration that ships — fixed the real problem and left every other combination behaving as before |
+| 2026-12-18 | **A guard should assert the positive case too.** `check:bundle` fails if demo markers appear with the flag off *and* if they are missing with it on, because an over-broad alias would silently gut the client's demo build. A one-directional check protects against the bug you just fixed; a two-directional one protects against the fix itself |
 | 2026-12-18 | **An adapter only pays off if the interface was written in the consumer's language.** Swapping the entire backend changed no page — but that worked because `DataService` was defined in terms of what screens need (a composed training row) rather than what a database holds. An interface shaped like tables would have pushed the joining into the components, and then every component would have had to change |
 | 2026-12-18 | **When a new implementation needs a state the interface cannot express, look at whether the consumers already model it.** `getSession()` needed "not yet known"; `useSession()` had been typed `Session \| null \| undefined` since F0 for server rendering, and `AuthGate` already drew a spinner for it. The fix was one line in the interface instead of a change to every screen |
 | 2026-12-18 | **Optimistic local state is only safe when the local copy is the source of truth.** Clearing the session cache on a failed sign-out looked considerate and was a lie: the httpOnly cookie was still valid, so the next page load signed the user straight back in. Where the server holds the truth, "assume it worked" produces a state the next request contradicts |
