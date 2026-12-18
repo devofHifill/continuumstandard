@@ -3,7 +3,7 @@ import type { Role, Session } from "@/lib/types";
 import { ServiceError } from "../service";
 import { findByEmail, startSession } from "./mockService";
 import type { OutboxEmail } from "./seed";
-import { getDb } from "./store";
+import { getDb, resetStore } from "./store";
 
 /**
  * Demo-only helpers (mock mode). Nothing here exists in the real API.
@@ -50,3 +50,15 @@ export function latestEmailTo(email: string): OutboxEmail | undefined {
 
 /** Make mock writes fail, to test how the UI handles a dropped connection. */
 export { getNetworkFailure, setNetworkFailure } from "./store";
+
+/**
+ * Restore the seed data (B7.5).
+ *
+ * This used to sit on `DataService`, where every implementation had to answer for it and the
+ * real one could only refuse. It is demo tooling, so it lives with the demo tooling: the
+ * interface now describes what the product does, and `demo.disabled.ts` is what a deployed
+ * build gets instead.
+ */
+export async function resetDemoData(): Promise<void> {
+  resetStore();
+}

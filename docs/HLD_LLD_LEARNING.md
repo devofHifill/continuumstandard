@@ -2079,6 +2079,540 @@ those**. Before that mutation, those tests were a hope.
 
 ---
 
+### 5.30 Swapping the backend out from under the screens (B7.1–7.3) 🛠 Built
+
+The whole frontend was built against `MockDataService`. B7 replaces it with one that talks to
+the real API, and the question the design has been waiting to answer since F0 is simply: **does
+anything above the interface have to change?**
+
+It did not. `ApiDataService` satisfies the same `DataService`, `tsc` passes, and not one page or
+component was touched. That is the Adapter pattern earning its keep rather than merely being
+named — and it is worth noticing *why* it worked, because it was not free. The interface was
+written in terms of what screens need (`listMyTraining` returns a composed row with status,
+attempts and next step) rather than what a database holds. A `DataService` shaped like tables
+would have pushed the joining into the components, and then every component would have had to
+change.
+
+#### The one thing that did change, and why it had to
+
+`getSession()` is **synchronous**, because the UI reads it during render:
+
+```ts
+getSession(): Session | null;   // before
+```
+
+The mock can answer that — the session is in `localStorage`. Over HTTP it is in an httpOnly
+cookie that only the server can resolve, so it has to be *fetched*, and between page load and
+the answer there is a state the signature cannot express: **not yet known**.
+
+`null` cannot stand in for it, and the reason is specific rather than aesthetic:
+
+```ts
+// AuthGate
+if (session === null) router.replace(`/login?next=${...}`);
+```
+
+Returning `null` while the first lookup is in flight would redirect every signed-in user to the
+sign-in page on a hard refresh, then back again when the answer arrived — the
+flash-of-signed-out bug, on every single page load.
+
+**The answer was already in the codebase.** `useSession()` has always been typed
+`Session | null | undefined`, because server rendering cannot read the browser's session either,
+and `AuthGate` already shows a spinner for the undefined case. The hook had been written for a
+three-state world from the start; only the interface underneath it was narrower than reality.
+
+```ts
+getSession(): Session | null | undefined;   // after — and no screen changed
+```
+
+The lesson generalises: **when a new implementation needs a state the interface cannot express,
+check whether the consumers already model it.** Here they did, and the fix was one line. Had
+they not, the honest options would have been to widen them too, or to hold the first render
+behind a bootstrap — both much larger changes.
+
+A related decision in the same place: when the startup lookup fails *with a network error*, the
+session stays `undefined` rather than becoming `null`. "We still don't know" is the truth, and
+throwing away a good session because of a flaky connection is the worse of the two errors.
+
+#### Guarding fifty endpoints against a typo
+
+Fifty methods, each with a path and a verb. A plural the route spells singular, or a `PUT` where
+the route exports `POST`, type-checks perfectly and fails when somebody clicks the button.
+
+So the paths were taken from the route files rather than from the handover document — and then
+guarded by a test that reads the App Router's own directory layout:
+
+```ts
+// drive every method with fetch stubbed, record what it asks for, match it against the routes
+const route = findRoute(call.path);                  // [param] is a wildcard
+expect(route?.verbs.has(call.method)).toBe(true);
+```
+
+Same shape as `server/db/rls.test.ts`: it reads the source, so it needs no server and no
+database and runs in CI. And like that one it **guards itself** — an empty route table would
+make every assertion pass vacuously, so it asserts the table was populated first.
+
+Proven by breaking it. Renaming `attempts` to `attempt` and flipping one `PUT` to `POST` failed
+exactly those two cases, and the message said what the route actually exports. Before that, the
+test was a hope.
+
+What it **cannot** check is the response *keys* — whether an endpoint answers `{ item }` or
+`{ items }`. That needed the real thing, which is the next section but one.
+
+#### A sign-out that undid itself
+
+The first version of `logout()`:
+
+```ts
+try { await request("POST", "/auth/logout"); }
+finally { this.session = null; this.notify(); }   // wrong
+```
+
+The reasoning sounded right: somebody who asked to leave should leave, even if the request
+failed. It is wrong because **the cookie is httpOnly and still valid**. Clearing only the local
+cache and redirecting means the next page load asks `/auth/session`, gets a perfectly good 200,
+and signs the user straight back in. A sign-out that undoes itself on refresh is worse than one
+that admits it failed.
+
+It also quietly invented a second rule. The handover says a `NETWORK` error leaves the user
+signed in and offers "Try again" — every other request in the app obeys that, and sign-out is not
+special enough to be the exception. It now clears on success, and on a 401, where the session is
+already gone and there is nothing to retry.
+
+The general form: **optimistic local state is only safe when the local copy is the source of
+truth.** Here the server held it, so being optimistic produced a lie the next page load exposed.
+
+#### A notification that would have been an infinite loop
+
+`AuthGate` re-validates the session on every navigation, and subscribes so it re-validates
+whenever data changes:
+
+```ts
+const check = () => void data.refreshSession().catch(...);
+check();
+return data.subscribe(check);          // refreshSession -> notify -> check -> refreshSession...
+```
+
+So `refreshSession` must notify **only when the session actually changed** — and compare *by
+value*, because every HTTP answer is a fresh object and an identical one must not count. The
+mock guards exactly the same way, which was the clue that this was a contract of the interface
+rather than an implementation detail. Confirmed in the browser: the request log stayed at two
+per query (React StrictMode in development) instead of running away.
+
+The converse exception is `saveProgress`, which does **not** notify. It fires every few seconds
+while a video plays; refetching every query on the page at that rate would make the player
+stutter, and nothing on screen depends on the saved position except the player, which already
+knows. B7.3's blunt "refetch everything" is right almost everywhere and wrong exactly there.
+
+#### Refusing loudly instead of being quietly wrong
+
+Seven interface methods — `listFacilities`, `getFacility`, `listUsers`, `getUser`,
+`listModules`, `listAssignments`, `listProgress` — have no endpoint and no caller. They were on
+the interface before the screens were written, and every real view turned out to want a composed
+row instead of a raw list.
+
+They throw, naming what to use instead. **A plausible-looking implementation would have been an
+invented one**, and a silent empty array is the shape of bug that gets diagnosed as "this
+facility has no learners" by somebody three weeks later. B7.5 removes them from the interface,
+which is the real fix; until then, refusing is the honest placeholder.
+
+> **Correction, written in B7.5.** Three of those seven — `getFacility`, `getUser` and
+> `listModules` — *did* have callers, including one in `AppShell`, which every signed-in page
+> renders. I wrote this list from memory instead of grepping for it, so for a whole phase those
+> three threw on live paths. The reasoning above is still right; it was applied to the wrong
+> list. [§5.32](#532-the-dead-code-list-that-wasnt-b75) is what happened and why nothing
+> looked broken.
+
+#### Verifying it against the real thing
+
+A contract test proves the paths exist. Only a running system proves the response keys, the
+cookie flow and the composed shapes. So: the dev build was pointed at the API with a temporary
+gitignored `.env.development.local`, and driven in a browser against local Postgres.
+
+Signed in as a Facility Admin, the dashboard, learners list and progress matrix all rendered
+real data — which is the response keys confirmed, one endpoint at a time, by the only check that
+can confirm them. A resend-invite click produced `POST /learners/usr-h-l4/invite → 200`, a real
+token, **B6.2's rendered email in the server log**, and exactly one refetch afterwards: the
+client, the API, the database and the mail templates working as one system for the first time.
+
+And both halves of B7.2, which is what it was all for — signed in, a hard refresh stays on the
+page; signed out, the same URL redirects to `/login?next=/facility/learners`.
+
+#### The default stays on the mock
+
+`NEXT_PUBLIC_DATA_SOURCE` selects the backend and the mock is still the default. The API client
+works, but B7.6 — the success test end to end **on staging** — has not run, and until it has, the
+build the client previews should be the one known to work. Flipping a default is a decision that
+belongs with the test that justifies it, not with the code that makes it possible.
+
+---
+
+### 5.31 Hiding a thing is not removing it (B7.4) 🛠 Built
+
+The task read like an afternoon's tidying: keep the demo toolbar out of production builds. There
+was already a flag, `NEXT_PUBLIC_DEMO_TOOLS`, and all five demo surfaces already checked it:
+
+```tsx
+if (!DEMO_TOOLS_ENABLED || !hydrated || marketing) return null;
+```
+
+Everything *looked* finished. So the first move was not to write code but to **look at the
+output** — build with the flag off and grep the JavaScript that would reach a browser:
+
+```
+harborlight.test                   1 chunk(s)
+Demo#2026                          1 chunk(s)
+Pick an account to sign in as      1 chunk(s)
+Reset demo data                    1 chunk(s)
+```
+
+Every demo affordance was correctly hidden and every one of them was still **in the bundle** —
+including `Demo#2026`, the password shared by every seeded account, which the real database is
+seeded with too. A production build would have served it to anybody who opened the dev tools.
+
+This is the lesson of the section, and it generalises past this codebase: **a runtime guard
+controls behaviour, not contents.** `if (!enabled) return null` is a statement about what the
+page does. Nothing about it is a statement about what the file contains.
+
+#### Being wrong, and finding out quickly
+
+My first explanation was confident and incorrect. The flags are read through an object:
+
+```ts
+export const DEMO_TOOLS_ENABLED = publicEnv.demoTools;   // publicEnv.dataSource, likewise
+```
+
+Next substitutes `process.env.NEXT_PUBLIC_*` textually at build time, so I reasoned that reading
+it through an object property hid the literal from the minifier and defeated the dead-code
+elimination that would otherwise have dropped the branch. Plausible, mechanical, and testable in
+one rebuild: change the branch to read `process.env.NEXT_PUBLIC_DATA_SOURCE` directly, build,
+grep.
+
+Identical output. The hypothesis was simply wrong, and the five minutes that disproved it were
+the cheapest part of the task — much cheaper than the refactor I would otherwise have talked
+myself into.
+
+The actual reason is duller and was visible all along in the import graph. Five always-shipping
+components do this at the top of the file:
+
+```tsx
+import { DEMO_TOOLS_ENABLED, demoSignIn, listDemoAccounts } from "@/lib/data/mock/demo";
+```
+
+`mock/demo` imports the store, the store imports the seed, and the seed holds the accounts and
+the password. A top-level import pulls a module in whether or not anything ever calls it. No
+amount of cleverness in the condition changes that, because the condition is not what pulls the
+module in.
+
+#### Swapping the module instead of trusting the optimiser
+
+So the fix works at the level where the problem lives — the module graph:
+
+```ts
+const resolveAlias: Record<string, string> = {};
+if (!DEMO_TOOLS) {
+  resolveAlias["@/lib/data/mock/demo"] = "./src/lib/data/mock/demo.disabled.ts";
+  resolveAlias["@/components/DemoToolbar"] = "./src/components/DemoToolbar.absent.tsx";
+  resolveAlias["@/components/demo/DemoAccounts"] = "./src/components/demo/DemoAccounts.absent.tsx";
+}
+```
+
+A build-time alias is **deterministic**. It does not ask a minifier to prove anything, which
+matters directly here because the first attempt did ask exactly that and was wrong. And
+`vitest.config.ts` already aliases `server-only` to a stub, so the technique was already in the
+codebase rather than imported for the occasion.
+
+One component had to be **extracted** first. The sign-in page's account switcher lived inside
+`LoginForm.tsx` as a local function, and a component's JSX ships with the file that holds it —
+so no alias could remove it while it had no module of its own. It moved to
+`components/demo/DemoAccounts.tsx`, which is also the component the handover names explicitly as
+one that "must be removed or disabled in production".
+
+The stubs **throw** rather than returning plausible values, for the same reason B7.1's seven
+unused methods do. A demo helper that quietly returns an empty list in a deployed build looks
+like a working feature with no data.
+
+#### The mock service, which no flag was touching
+
+The demo alias removed the toolbar and the switcher. It did not remove `Demo#2026`, because
+`lib/data/index.ts` imports the mock service directly and unconditionally:
+
+```ts
+export const data: DataService =
+  publicEnv.dataSource === "api" ? new ApiDataService() : new MockDataService();
+```
+
+So that module is aliased too — but **only when the API is in use *and* the demo tools are off**,
+which is the one configuration that ships. Not timidity: with the demo tools on, `mock/demo` is
+the real module and imports `findByEmail` and `startSession` from the mock service, so a broader
+rule would break the API-plus-demo-tools combination that B7's own browser verification ran in.
+**Narrow the condition to the case you mean**, and every other case keeps behaving as it did.
+
+#### Guarding it, in both directions
+
+A fix verified once is a fix that regresses the next time somebody adds a demo affordance. So
+`npm run check:bundle` greps the built chunks — and the interesting part is that it enforces the
+*positive* case too:
+
+- demo tools **off** → no marker may appear. A deployed build must not ship a password.
+- demo tools **on** → every marker *must* appear.
+
+The second is not symmetry for its own sake. An alias that accidentally applied to every build
+would gut the demo the client previews, and the only symptom would be a missing toolbar that
+nobody notices until they are in front of the client. Asserting the positive case turns a silent
+failure into a loud one.
+
+It greps the real output rather than reasoning about the config, precisely because reasoning
+about the config is what failed earlier in this very section.
+
+Proven by pointing it at a demo build while telling it the flag was off: it failed and listed all
+six markers — which is the bug exactly as it stood at the start of B7.4.
+
+#### What a browser added that the grep could not
+
+The grep proves absence. It cannot prove the app still works once the real modules are gone, and
+the stubs are on the sign-in path, which is the worst place for a surprise. So both builds were
+driven in a browser:
+
+- **tools on** — the extracted switcher renders all eleven seeded accounts in their facility
+  groups, with the invited account's "Open invite" link, and one-click sign-in still reaches the
+  dashboard through the moved component.
+- **tools off** — the sign-in page shows only the real form, no toolbar on any page, and ordinary
+  password sign-in and sign-out both work with the stubs live.
+
+Which is the same division of labour as B7.1's two checks: one proves a property of the build,
+the other proves the thing still runs. Neither substitutes for the other.
+
+---
+
+### 5.32 The dead-code list that wasn't (B7.5) 🛠 Built
+
+B7.5 was supposed to be a deletion. B7.1 had left seven methods on `DataService` that no screen
+called, each throwing a helpful error, with a comment saying B7.5 would remove them. All that
+remained was to remove them.
+
+The first step was to confirm the list. Not because I doubted it — I had written it — but
+because deleting a method with a caller is the kind of mistake that is cheap to prevent and
+expensive to discover:
+
+```
+getFacility    → AppShell.tsx:116, ProfileClient.tsx:42
+getUser        → ProfileClient.tsx:40
+listModules    → AssignmentsPage.tsx:32
+```
+
+**Three of the seven had callers.** `getFacility` is called by the application shell's sidebar,
+which is on *every signed-in page*. Since B7.1 those calls had been hitting a method that threw.
+
+#### Why nothing looked broken
+
+In API mode the sidebar's facility name was blank on every page, the profile page's Details card
+showed an error, and the assignment picker offered no modules. And yet my B7.1 verification pass
+— which was thorough about the dashboard, the learners list and the progress matrix — reported
+everything working.
+
+Two reasons, and both are worth keeping.
+
+The first is `useQuery`:
+
+```ts
+(error: Error) => !cancelled && setState({ status: "error", error, key }),
+```
+
+A rejected promise becomes an error *state*, not a crash. The sidebar renders
+`facility.data?.name ?? " "` — so a thrown error produced a blank space. No console error, no
+red screen, nothing to notice. **A graceful fallback is also a way of hiding a failure**, and
+the gentler the degradation the longer the bug survives.
+
+The second is that I opened three screens and the bug was on the other three. The sidebar is on
+every page, but a missing facility name in a sidebar is exactly the sort of absence the eye
+does not report.
+
+The irony is pointed: B7.1's own notes argued that the seven methods should throw rather than
+return an empty array, because "a silent empty array is the shape of bug that gets diagnosed as
+'this facility has no learners'". That reasoning was right. It just did not occur to me that
+three of those methods were on live paths, so the loud refusal I was so pleased with was being
+swallowed and turned back into silence one layer up.
+
+**The actual mistake was asserting the list from memory instead of grepping for it.** The grep
+took one command. I had written the same claim into a commit message, a tracker row and a
+learning-doc section before anything checked it.
+
+#### Fixing it by narrowing, not by restoring
+
+The easy repair is to implement the three methods. The better question is why a by-id read was
+there at all, because every call site looked like this:
+
+```tsx
+data.getUser(session.userId)                                      // always my own id
+data.getFacility(session.facilityId)                              // always my own facility
+```
+
+So they became three endpoints that cannot be asked about anybody else:
+
+```
+GET /me            → getMyProfile()
+GET /me/facility   → getMyFacility()
+GET /modules       → listAssignableModules()
+```
+
+This is not shorthand. **A by-id read needs a rule saying you may not ask for somebody else's
+row; a "mine" read cannot be asked the question.** One fewer rule to write, test and remember.
+
+The facility one makes the point concretely. The server's helper for id-scoped facility access
+starts with `requireAdmin(ctx)` — and the sidebar names the facility for **learners** too. A
+`GET /facilities/:id` route would have needed a second authorisation path, written specially for
+the one case that reads a name. Scoping the route to "mine" deleted the problem instead of
+solving it twice.
+
+`GET /modules` exists for a different reason: `/admin/modules` calls `requireSuperAdmin`, so the
+Facility Admin's assignment picker had no endpoint it was permitted to call. The new one returns
+**ACTIVE modules only**, matching what `assignTraining` will accept — a picker that offers a
+choice the next request rejects is a worse failure than a shorter list.
+
+#### What was genuinely dead
+
+Four methods really did have no callers — `listFacilities`, `listUsers`, `listAssignments`,
+`listProgress` — and went from the interface, the API client and the mock. The pattern behind
+all four is the one §5.30 described from the other side: they are **raw lists**, and every real
+screen wanted a composed row. They were designed before the screens existed.
+
+Two more things went with them. `resetDemoData` moved to `mock/demo`, where the rest of the demo
+tooling now lives after B7.4: a method that only one implementation can honestly answer does not
+belong on an interface that is supposed to describe the product. And `inScope`, the mock's
+tenant-scoping helper, became dead the moment the by-id reads did — its callers were exactly the
+methods that had an id to check.
+
+#### Verification, with the filter proved rather than assumed
+
+Against real Postgres, as a Facility Admin: the sidebar names Harbor Light on every page, the
+profile page renders in full, and the picker lists two modules.
+
+Two is only meaningful if it is not simply *all* of them, so:
+
+```
+ DRAFT  | 1
+ ACTIVE | 2
+```
+
+The seed has three modules and the picker showed two. The filter is doing something.
+
+And the other branch, which a single-role pass would have missed: a Super Admin belongs to no
+facility, `getMyFacility()` answers `null`, and the sidebar reads "Platform administration" —
+null as a normal answer rather than an error, handled where it is displayed.
+
+---
+
+### 5.33 The dress rehearsal (B7.6, locally) 🛠 Built
+
+B7.6 asks for the success test on staging, and staging does not exist yet. But "on staging" is
+one clause of the requirement; the rest of it — the whole journey, against the real API and a
+real database — needed nothing that was not already running.
+
+Worth doing rather than waiting, for a specific reason: **the learner's half of the product had
+never been run against the API.** B7.1 and B7.5 verified admin screens, because those were the
+screens that broke. The player, the decision checkpoints and the knowledge check had unit tests
+and a route-contract test, and no end-to-end exercise at all. After B7.5 turned up three live
+methods that had been throwing for a whole phase, "the tests pass" had stopped feeling like
+enough.
+
+#### What the deploy config would have done
+
+Before running anything, the staging compose was worth reading, because the test is supposed to
+run *there*:
+
+```yaml
+args:
+  NEXT_PUBLIC_DEMO_TOOLS: "false"
+```
+
+That is the whole list. **`NEXT_PUBLIC_DATA_SOURCE` was absent**, and it is a *build* argument —
+baked into the browser bundle, not read at run time. A staging deploy would have produced the
+mock build: every screen running on browser storage, with a Postgres container sitting idle
+beside it and nothing in the logs to suggest anything was wrong. Setting it in `environment:`
+later would do nothing whatsoever, which is the sort of thing that costs an afternoon.
+
+Two more in the same file. `AUTH_MODE` still defaulted to `mock` behind the comment
+`# becomes "api" at B7.1` — B7.1 was three commits ago, and the stale comment was the only
+record that the switch was owed. And the header pointed at a `.env.example` that did not exist
+in either directory.
+
+**A deployment file is code that runs once, in the worst conditions, under time pressure.**
+Reading it before the deploy rather than during one is the cheapest review there is.
+
+#### Running the test
+
+*A Facility Admin adds a learner → assigns a module → the learner accepts the invite, watches,
+answers a timed decision point, passes the check → the Facility Admin sees the result.*
+
+Every step against Postgres, in a browser:
+
+| Step | What proved it |
+|---|---|
+| Add a learner | `POST /learners` → 200, and B6.2's invite email rendered in the log with a real token |
+| Assign a module | `POST /facilities/fac-harbor/assignments` → 200, the table refetched once (B7.3) |
+| Accept the invite | The token resolved to "Welcome, Robin Vance" — `checkAuthToken` against the real row |
+| Watch | `GET /me/training/mod-intake/playback` → 200, the player showing `00:00 / 10:34` |
+| Decision point | The video **paused at exactly 00:30**, the prompt appeared, the answer posted, the rationale came back |
+| Second point | Paused at **01:35** — 95 seconds, which is what the row says |
+| Knowledge check | `POST …/assessment/attempts` → 201, **"Passed — 80%, 4 of 5"** |
+| The admin sees it | `Robin Vance │ De-escalation at Intake │ Completed │ 2/2 │ 80% · 1 attempt` |
+
+The two pauses are the detail worth keeping. `timestamp_sec` is 30 and 95 in the database, and
+the player stopped at 00:30 and 01:35. Nothing in a unit test can tell you that the number in a
+row became a pause in a video at the right second.
+
+Two things were worth deliberately arranging rather than just letting happen.
+
+**The score was aimed at the boundary.** Four right out of five is exactly 80%, against a pass
+mark of exactly 80% — so the run proves the comparison is `>=` and not `>`. A learner who scores
+precisely the pass mark passes. Answering all five correctly would have told us nothing about
+the one case anybody would argue about.
+
+**The answer key was checked, not assumed.** Before answering, the assessment response was read
+straight off the wire:
+
+```json
+{"id":"asm-intake-q1-opt-a","label":"Option A (correct in sample)"}
+```
+
+`id` and `label`, and no `isCorrect` anywhere in the payload — D6's rule holds against the real
+API, not only against the mock. (The placeholder questions name their own answer in the option
+*text*; that is seeded content, not a leak, and it is why this needed looking at rather than
+assuming either way.)
+
+#### The ten minutes that could not be skipped
+
+Completion requires the video actually watched — `hasWatchedToEnd` compares the furthest point
+reached against the duration, the server only ever increases that furthest point, and the player
+refuses to seek past it. Three independent mechanisms, all pointing the same way.
+
+Which means the rehearsal had to sit through the video in real time. That is not a flaw in the
+test; **it is the rule working**, and it is the same rule that stops a learner from clicking to
+the end and taking the quiz. A design that could be hurried through here could be hurried
+through by anybody.
+
+#### What is still blocked, and what no longer is
+
+Mail is the one that matters. `logTransport` **refuses to run outside local**, on purpose:
+
+> An invite link in a deployed log is a live credential, sitting somewhere that is read by more
+> people and kept for longer than whoever wrote the line expected.
+
+So on staging the invite step cannot run until a provider account and its DNS exist (Q11). The
+rehearsal worked only because `APP_ENV=local` let the link reach a log. That refusal is correct
+and should not be loosened to unblock a test — the compose now passes the mail variables
+through, so when the account arrives only `.env` changes.
+
+Video turned out *not* to be blocked, which was the opposite of what I expected. `toPlayableVideo`
+only demands a signing key when a video has a Mux playback id; the seeded module carries a plain
+HLS source, so playback works today and Q9 blocks the client's real content rather than the test.
+
+What is left for B7.6 proper is the VPS: the staging stack has never been stood up. That is now
+a deployment exercise rather than a debugging one, which is the point of having rehearsed.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -2396,6 +2930,27 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 180 | 2026-12-18 | LLD | **Treat any 2xx as a successful send** | Postmark documents 200 and Resend's reference states no success code at all, so an exact-match check would mean guessing at one provider's behaviour — and rejecting a 201 would log an error about mail that was delivered perfectly well | Match 200 only (brittle against an undocumented change); parse the body for a message id (Postmark and Resend disagree on its name) |
 | 181 | 2026-12-18 | LLD | **`MAIL_API_KEY` and `MAIL_FROM` are required by the schema once a provider is named**, not checked at send time | A deployment that names a provider without a key otherwise looks healthy right up until somebody adds their first learner. `check:env` and start-up both fail instead | Check at the first send (fails late, in front of an administrator); make them always required (breaks local development, tests and the client preview, none of which have a mail account) |
 | 182 | 2026-12-18 | LLD | **One `MAIL_API_KEY` for whichever provider is live**, not `POSTMARK_SERVER_TOKEN` and `RESEND_API_KEY` side by side | Only one provider can be in use at a time, and two names invite the deployment where both are set and the wrong one silently wins | A variable per provider (clearer at a glance, and creates a configuration that is ambiguous rather than invalid) |
+| 183 | 2026-12-18 | LLD | **Widen `getSession()` to `Session \| null \| undefined`** rather than make it async or hold the first render | Over HTTP the session is behind an httpOnly cookie and must be fetched, so there is a state between load and answer. `null` means signed out and `AuthGate` redirects on exactly that, which would bounce every user to /login on a hard refresh. `useSession()` was already typed for three states and already renders a spinner for the third, so this changed one line and no screen | Make `getSession` async (every screen becomes a loading state); hold the whole app behind a bootstrap promise (a blank page on every load); keep `null` and special-case it in `AuthGate` (the same bug, moved somewhere less visible) |
+| 184 | 2026-12-18 | LLD | **A failed session lookup leaves the session unknown, not null** | "We still don't know" is the truth. Treating a dropped connection as "signed out" throws away a valid session and sends the user back to sign in for no reason | Treat any failure as signed out (simpler, and loses sessions on a flaky connection); retry in a loop (hides the problem and delays the first render) |
+| 185 | 2026-12-18 | LLD | **`logout()` clears the local session only on success, or on a 401** | The cookie is httpOnly and still valid, so clearing only the local cache means the next page load gets a 200 from `/auth/session` and signs the user back in — a sign-out that undoes itself. It also contradicts the rule that a NETWORK error leaves the user signed in | Clear optimistically in a `finally` (what the first version did, and wrong for the reason above); clear and also delete the cookie client-side (impossible: httpOnly is the point) |
+| 186 | 2026-12-18 | LLD | **`refreshSession` notifies only when the session changed, compared by value** | `AuthGate` calls it from inside a `subscribe` callback, so an unconditional notification is an infinite loop. Every HTTP answer is a fresh object, so identity comparison would not help | Notify always (a loop); never notify (a renamed user's name never updates in the header); compare by identity (every answer looks like a change) |
+| 187 | 2026-12-18 | LLD | **`saveProgress` is the one mutation that does not notify** | It fires every few seconds during playback; refetching every query on the page at that rate would make the player stutter, and nothing on screen depends on the saved position except the player | Notify like everything else (a stuttering player); a per-key cache invalidation scheme (correct, and a library's job rather than a hand-rolled one) |
+| 188 | 2026-12-18 | LLD | **Guard the 50 endpoint paths with a test that reads the App Router's directory layout** | A wrong path or verb type-checks perfectly and fails only when somebody clicks the button. Reading the source rather than the running system means it needs no server or database and runs in CI | Trust the handover document (partly specification, partly record); integration tests per endpoint (slow, needs a database); manual clicking (does not survive a refactor) |
+| 189 | 2026-12-18 | LLD | **The seven callerless interface methods throw, naming the replacement** | There is no endpoint behind any of them, so any implementation would be invented — and a silent empty array is the shape of bug diagnosed as "this facility has no learners" | Return empty arrays (quietly wrong); implement them against new endpoints (building for no caller); remove them now (that is B7.5, and it touches the mock too) |
+| 190 | 2026-12-18 | HLD | **Keep the mock as the default backend; `NEXT_PUBLIC_DATA_SOURCE=api` opts in** | B7.6's success test on staging has not run, and until it has, the build the client previews should be the one known to work. Flipping the default belongs with the test that justifies it | Switch to the API now (the preview breaks if anything is wrong); delete the mock (loses the offline demo, the seeded accounts and BD12's shared contract suite) |
+| 191 | 2026-12-18 | LLD | **Remove demo tooling from deployed builds by aliasing the modules at build time, not by hiding it behind a flag** | Every demo surface was already hidden behind `DEMO_TOOLS_ENABLED`, and the bundle still contained the seeded accounts, the one-click sign-in and the shared demo password. A top-level import pulls a module in whether or not anything calls it, so a runtime guard controls behaviour and never contents | Trust dead-code elimination (measured: it does not happen, and reading the flag as a literal `process.env` expression changed nothing); refactor all five components to dynamic imports (depends on the same elimination, and touches five files instead of one config); accept it as disclosure-only (it included a password) |
+| 192 | 2026-12-18 | LLD | **Extract the sign-in page's account switcher into its own module** | A component's JSX ships with the file that holds it, so while `DemoAccounts` was a local function inside `LoginForm.tsx` no alias could remove it. The handover names this component specifically as one that must be removed in production | Leave it as unreachable dead markup (the flag makes it unreachable, but it is still shipped text); delete it outright (the demo needs it); inline a dynamic import in `LoginForm` (same elimination assumption that had already been disproved) |
+| 193 | 2026-12-18 | LLD | **Alias the mock service away only when the API is in use *and* the demo tools are off** | That is the one configuration that ships, and it is where the mock's seed — and its password — would otherwise be. With the demo tools on, `mock/demo` imports `findByEmail` and `startSession` from the mock service, so a broader rule would break the API-plus-demo-tools combination B7's own verification ran in | Alias whenever the API is in use (breaks that combination); never alias it (the password keeps shipping); make the mock import dynamic (`data` is a synchronous const read during render) |
+| 194 | 2026-12-18 | LLD | **The demo stubs throw rather than returning empty or plausible values** | A demo helper that quietly returns an empty list in a deployed build looks like a working feature with no data — the same reasoning as B7.1's seven callerless methods | Return empty values (quietly wrong); omit the exports and let the import fail at build time (a build error with no explanation of which flag caused it) |
+| 195 | 2026-12-18 | LLD | **`check:bundle` asserts demo tooling is *present* in a demo build, as well as absent in a deployed one** | An alias that accidentally applied to every build would gut the demo the client previews, and the only symptom would be a missing toolbar nobody notices until they are in front of the client. The positive assertion turns a silent failure loud | Check only the deployed case (half a guard); check nothing and rely on review (the bug it catches survived review once already, because the flag made everything look right) |
+| 196 | 2026-12-18 | LLD | **Replace `getUser(id)` and `getFacility(id)` with `getMyProfile()` and `getMyFacility()`, on `GET /me` and `GET /me/facility`** | Every call site passed the session's own ids. A by-id read needs a rule saying you may not ask for somebody else's row; a "mine" read cannot be asked the question. Decisive here: `resolveFacility` calls `requireAdmin`, and the sidebar names the facility for learners too, so an id-taking route would have needed a second authorisation path for the one case that reads a name | Implement `GET /facilities/:id` with a membership check (a second rule for one caller); put `facilityName` in the session (duplicates data that an admin can rename mid-session); drop the facility name from the sidebar (it is how a user knows which facility they are in) |
+| 197 | 2026-12-18 | LLD | **Add `GET /modules` returning ACTIVE modules to any admin** | `/admin/modules` calls `requireSuperAdmin`, so the Facility Admin's assignment picker had no endpoint it was allowed to call. ACTIVE-only because `assignTraining` rejects DRAFT and DISABLED — a picker offering a choice the next request refuses is a worse failure than a shorter list | Widen `/admin/modules` to all admins (a Facility Admin would see drafts they cannot assign); filter client-side (the same drafts, sent over the wire); reuse `listFacilityAssignments` (it holds assigned modules, not assignable ones) |
+| 198 | 2026-12-18 | LLD | **Move `resetDemoData` from `DataService` to `mock/demo`** | It is demo tooling, and only one implementation could ever honestly answer it — the API client's version existed solely to refuse. The interface should describe what the product does; B7.4 had already given the demo tooling its own home | Keep it on the interface (every implementation answers for a button that exists in one build); keep it and let the API version resolve silently (somebody presses "Reset" and believes it worked) |
+| 199 | 2026-12-18 | Process | **Confirm a "no callers" list with a grep before deleting from it** | Three of the seven methods B7.1 recorded as callerless had callers, one of them in `AppShell`, which is on every signed-in page. The claim had already been written into a commit message, a tracker row and a learning-doc section before anything checked it. The grep was one command | Trust the earlier record (it was mine, and it was wrong); rely on `tsc` after deletion (it would have caught these three, but only after the broken state had shipped in B7.1); rely on browser testing (it had already missed them once) |
+| 200 | 2026-12-18 | HLD | **Set `NEXT_PUBLIC_DATA_SOURCE=api` as a build argument in the staging and production compose files** | It was absent from both, and it is baked into the browser bundle at build time. A staging deploy would have shipped the mock build — every screen on browser storage, an idle Postgres beside it, and nothing in the logs to say so. Setting it in `environment:` later would have done nothing at all | Set it at run time (impossible: `NEXT_PUBLIC_*` is substituted during the build); leave it to whoever deploys (the failure is silent, which is the worst kind to leave to a checklist) |
+| 201 | 2026-12-18 | HLD | **Default `AUTH_MODE` to `api` in both deployed environments** | It was held at `mock` while the frontend ran on browser storage, where server-side enforcement would have bounced every visitor of the demo build. B7.1 ended that, and the only record of the debt was a stale comment reading "becomes api at B7.1" | Leave the default and set it in `.env` (the safe value should be the one you get by doing nothing); remove the variable (useful for debugging a mock build) |
+| 202 | 2026-12-18 | Process | **Rehearse the success test locally before building the environment it is specified to run on** | The learner journey — player, decision points, knowledge check — had never been exercised against the API, only unit-tested. Everything but the words "on staging" could run against the Postgres already on the machine, so a bug there would otherwise have surfaced during a first deploy, mixed in with infrastructure problems | Wait for staging (debugging the app and the deployment at the same time); trust the unit tests (B7.5 had just shown three live methods throwing with every test green) |
+| 203 | 2026-12-18 | LLD | **Leave `logTransport`'s refusal to run outside local in place, and let it block the staging invite step** | An invite link in a deployed log is a live credential in a file that is read by more people and kept longer than whoever wrote the line expected. The test being blocked is the guard working, not a problem with the guard | Allow `log` on staging to unblock the test (writes live credentials to a log); add a staging-only exception (the same thing with a name that makes it sound considered) |
 
 ---
 
@@ -2403,6 +2958,26 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **Read the deployment files before the deployment, not during it.** The staging compose would have built the mock bundle, because the one build argument that selects the data layer was missing — a failure with no error, no log line and an idle database. Deployment config is code that runs once, in the worst conditions, under time pressure; it deserves a review when nobody is waiting for it |
+| 2026-12-18 | **A stale comment is a debt nobody is tracking.** `AUTH_MODE: ${AUTH_MODE:-mock} # becomes "api" at B7.1` was the only record that server-side route protection was still switched off, three commits after B7.1 shipped. A comment that describes a future change becomes a lie the moment that change lands, and nothing fails when it does |
+| 2026-12-18 | **Rehearse the end-to-end test in the cheapest environment that can run it.** Everything in B7.6 except the words "on staging" ran against the Postgres already on this machine. Had the learner journey been broken — and after B7.5, that was not a safe assumption — the alternative was discovering it during a first deploy, with infrastructure problems mixed in |
+| 2026-12-18 | **The parts of a test you cannot hurry are often the rule being enforced.** Completion needs the video genuinely watched, guarded three ways: the server only increases the furthest point reached, the player refuses to seek past it, and the threshold is 98% of the duration. Sitting through ten minutes was the design working — a test that could skip it would be testing a product a learner could skip too |
+| 2026-12-18 | **A guard that blocks your test is not automatically in your way.** The log mail transport refuses to run outside local, so the invite step cannot run on staging until a real provider exists. Loosening it would have put live set-password links into a deployed log file to save waiting for an account. The right move was to pass the provider variables through and leave the refusal alone |
+| 2026-12-18 | **A graceful fallback is also a way of hiding a failure.** Three methods threw on every signed-in page for an entire phase and nothing looked broken, because `useQuery` turns a rejection into an error state and the sidebar renders `facility.data?.name ?? " "`. The blank space was the bug report, and it is not one anybody reads. When a degradation is gentle, ask what it would look like if the call were failing — and whether you could tell |
+| 2026-12-18 | **Verify a "nothing uses this" claim before you act on it, even when the claim is your own.** B7.1's list of seven callerless methods was written from memory; three had callers, including one in the application shell. One grep disproved it. By then the claim was in a commit message, a tracker row and a learning-doc section — a wrong fact propagates into documentation at the speed you write it |
+| 2026-12-18 | **Test coverage of screens is not coverage of shared components.** The bug was in `AppShell`, which every signed-in page renders, yet opening three pages did not reveal it. What a page *contains* is not what a page *tests* — and the most widely rendered component was the least checked, because it is background in every screenshot |
+| 2026-12-18 | **Scoping a read to "mine" removes an authorisation rule instead of adding one.** `getUser(id)` and `getFacility(id)` were only ever passed the caller's own ids, but as by-id routes they would each have needed a rule saying you may not ask for somebody else's — and the facility one would have needed a second rule again, because learners read it and the admin guard refuses them. `GET /me` and `GET /me/facility` cannot be asked the question at all |
+| 2026-12-18 | **A count only means something next to the count it could have been.** The assignment picker showing two modules proves the ACTIVE filter works only once you know the database holds three, one of them a DRAFT. Without that second number, "two modules appeared" is consistent with no filtering at all |
+| 2026-12-18 | **A runtime guard controls behaviour, not contents.** Every demo affordance was correctly hidden behind a flag, and the build with the flag off still shipped the seeded accounts and the shared demo password. `if (!enabled) return null` says what the page does; it says nothing about what the file contains. For anything that must not *exist* in a build — credentials, seed data, internal tooling — the check is to grep the output, not to read the condition |
+| 2026-12-18 | **Measure the artifact before theorising about it, and after.** The whole task started by grepping the built chunks rather than reading the components, which is what revealed that a "finished" feature was not. It also killed my first explanation in one rebuild: I was sure the flags defeated dead-code elimination by being read through an object, and reading them as literals changed precisely nothing. Five minutes of measurement beat a confident mechanism |
+| 2026-12-18 | **Prefer a deterministic build-time swap to an optimiser you are hoping about.** Aliasing the module removes it; trusting a minifier to fold a condition across module boundaries is a bet, and here it was a losing one. When correctness depends on something *not* being in the output, choose the mechanism that makes it true rather than the one that usually makes it true |
+| 2026-12-18 | **Narrow a conditional rule to the case you actually mean.** Aliasing the mock service away for every API build would have broken the API-plus-demo-tools combination used for local verification. Restricting it to "API in use *and* demo tools off" — the configuration that ships — fixed the real problem and left every other combination behaving as before |
+| 2026-12-18 | **A guard should assert the positive case too.** `check:bundle` fails if demo markers appear with the flag off *and* if they are missing with it on, because an over-broad alias would silently gut the client's demo build. A one-directional check protects against the bug you just fixed; a two-directional one protects against the fix itself |
+| 2026-12-18 | **An adapter only pays off if the interface was written in the consumer's language.** Swapping the entire backend changed no page — but that worked because `DataService` was defined in terms of what screens need (a composed training row) rather than what a database holds. An interface shaped like tables would have pushed the joining into the components, and then every component would have had to change |
+| 2026-12-18 | **When a new implementation needs a state the interface cannot express, look at whether the consumers already model it.** `getSession()` needed "not yet known"; `useSession()` had been typed `Session \| null \| undefined` since F0 for server rendering, and `AuthGate` already drew a spinner for it. The fix was one line in the interface instead of a change to every screen |
+| 2026-12-18 | **Optimistic local state is only safe when the local copy is the source of truth.** Clearing the session cache on a failed sign-out looked considerate and was a lie: the httpOnly cookie was still valid, so the next page load signed the user straight back in. Where the server holds the truth, "assume it worked" produces a state the next request contradicts |
+| 2026-12-18 | **A callback that both listens and triggers is a loop waiting for an unconditional notification.** `AuthGate` calls `refreshSession` from inside `subscribe`, so "notify on every refresh" would never stop. The mock guarded it the same way, which was the clue that the comparison was part of the interface's contract rather than one implementation's detail |
+| 2026-12-18 | **A contract test over the source can prove the paths and never the payloads.** Matching every request against the route directory caught a wrong path and a wrong verb, but only a browser against real Postgres could show that an endpoint answers `{ item }` rather than `{ items }`. Knowing which class of bug each check can and cannot catch is the point of running both |
 | 2026-12-18 | **"Blocked on a decision" can quietly mean two things.** B6.1 was waiting on the client's provider choice *and* on nobody having written any provider code — and only the first was ever the client's. Separating them was most of the work: build both, let an environment variable choose, and the remaining blocker is exactly what it claims to be. Worth doing only when both options are cheap and the seam exists; otherwise escalate the decision instead |
 | 2026-12-18 | **Free verification exists more often than you look for it.** Postmark publishes a test token that validates a request and delivers nothing; Resend's error envelope comes back from an invalid key, which needs no account. Two requests turned "the field names match the docs" into "the service accepted these field names" — and caught that Resend's own error reference never shows its envelope at all |
 | 2026-12-18 | **A type checker cannot tell `TextBody` from `Text_Body`.** Both are strings. Assertions about an external API's field names are worthless until you break the code and watch them go red — two mutations, exactly two failures |

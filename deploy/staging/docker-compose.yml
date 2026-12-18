@@ -20,6 +20,12 @@ services:
         # Baked into the browser bundle at BUILD time, not read at run time. The demo
         # toolbar must never reach a real environment.
         NEXT_PUBLIC_DEMO_TOOLS: "false"
+        # Which data layer the browser bundle talks to. Also a BUILD-time value, and the
+        # reason this line matters: without it the bundle ships `MockDataService` and the
+        # whole deployment runs on browser storage with an idle Postgres beside it. Nothing
+        # at run time can correct that — setting DATA_SOURCE in `environment:` would do
+        # nothing at all (B7.1).
+        NEXT_PUBLIC_DATA_SOURCE: "api"
     image: continuum-staging:latest
     container_name: continuum-staging-web
     restart: unless-stopped
@@ -30,7 +36,25 @@ services:
       APP_ENV: staging
       SITE_BASE_URL: ${SITE_BASE_URL:?Set SITE_BASE_URL in deploy/staging/.env}
       SITE_ALLOW_INDEXING: "false" # only production is indexable (B9.5)
-      AUTH_MODE: ${AUTH_MODE:-mock} # becomes "api" at B7.1
+      # "api" since B7.1: the proxy turns signed-out visitors away before a page is sent,
+      # instead of leaving it to the client-side guard. It was held at "mock" while the
+      # frontend still ran on browser storage, where enforcing it would have bounced
+      # every visitor of the demo build.
+      AUTH_MODE: ${AUTH_MODE:-api}
+      # Mail (B6.1). Left unset until the client's provider account and DNS exist (Q11), and
+      # that is safe: MAIL_TRANSPORT defaults to "none", which refuses loudly at send time
+      # rather than dropping the message. "log" is deliberately refused outside local — an
+      # invite link in a deployed log is a live credential.
+      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-none}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_REPLY_TO: ${MAIL_REPLY_TO:-}
+      MAIL_LEADS_TO: ${MAIL_LEADS_TO:-}
+      MAIL_API_KEY: ${MAIL_API_KEY:-}
+      MAIL_MESSAGE_STREAM: ${MAIL_MESSAGE_STREAM:-outbound}
+      # Video (B5). Unset until the Mux account exists (Q9); a module with a plain source URL
+      # plays without them, and one with a Mux playback id fails loudly rather than silently.
+      MUX_SIGNING_KEY_ID: ${MUX_SIGNING_KEY_ID:-}
+      MUX_SIGNING_PRIVATE_KEY: ${MUX_SIGNING_PRIVATE_KEY:-}
       # The app connects as the non-superuser role, so row-level security actually applies.
       # Host "db" resolves on the internal network only — this never crosses the internet.
       DATABASE_URL: postgresql://continuum_app:${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in deploy/staging/.env}@db:5432/continuum

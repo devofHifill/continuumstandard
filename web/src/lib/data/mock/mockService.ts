@@ -1,4 +1,4 @@
-import type { ID, LearnerProgress, User } from "@/lib/types";
+import type { ID, LearnerProgress } from "@/lib/types";
 import { validatePassword } from "@/lib/auth/password";
 import { ServiceError, type AuthTokenPurpose, type DataService, type ProgressUpdate } from "../service";
 import {
@@ -8,7 +8,6 @@ import {
   emptyProgress,
   findByEmail,
   inMinutes,
-  inScope,
   newId,
   notFound,
   randomToken,
@@ -25,7 +24,7 @@ import * as facility from "./facility";
 import * as learner from "./learner";
 import * as platform from "./platform";
 import * as publicSite from "./publicSite";
-import { getDb, getStoredSession, resetStore, setStoredSession, subscribe, updateDb } from "./store";
+import { getDb, getStoredSession, setStoredSession, subscribe, updateDb } from "./store";
 
 export { findByEmail, startSession } from "./helpers";
 
@@ -145,79 +144,35 @@ export class MockDataService implements DataService {
     return delay(clone(user));
   }
 
-  // ── Facilities ──────────────────────────────────────────
-  async listFacilities() {
+  // ── Your own account ────────────────────────────────────
+  /**
+   * The signed-in person's own record and facility (B7.5).
+   *
+   * These replaced `getUser(id)` and `getFacility(id)`, which no screen ever called with
+   * anything but the session's own ids. The mock's versions of those had real scope checks —
+   * can this admin see that user? — and the checks are simply gone here, because there is no
+   * longer an id to check: the only row either can return is the caller's own.
+   */
+  async getMyProfile() {
     const s = requireSession();
-    return delay(clone(getDb().facilities.filter((f) => inScope(s, f.id))));
-  }
-
-  async getFacility(id: ID) {
-    const s = requireSession();
-    const f = getDb().facilities.find((x) => x.id === id);
-    if (!f || !inScope(s, f.id)) notFound("Facility");
-    return delay(clone(f));
-  }
-
-  // ── Users ───────────────────────────────────────────────
-  async listUsers(filter: { role?: User["role"]; facilityId?: ID } = {}) {
-    const s = requireSession();
-    if (s.role === "LEARNER") throw new ServiceError("FORBIDDEN", "Not allowed.");
-    const users = getDb().users.filter(
-      (u) =>
-        inScope(s, u.facilityId) &&
-        // A Facility Admin never sees the Super Admin account.
-        (s.role === "SUPER_ADMIN" || u.role !== "SUPER_ADMIN") &&
-        (!filter.role || u.role === filter.role) &&
-        (!filter.facilityId || u.facilityId === filter.facilityId),
-    );
-    return delay(clone(users));
-  }
-
-  async getUser(id: ID) {
-    const s = requireSession();
-    const user = getDb().users.find((u) => u.id === id);
-    const allowed =
-      user &&
-      (s.role === "SUPER_ADMIN" ||
-        s.userId === id ||
-        (s.role === "FACILITY_ADMIN" && user.facilityId === s.facilityId && user.role !== "SUPER_ADMIN"));
-    if (!user || !allowed) notFound("User");
+    const user = getDb().users.find((u) => u.id === s.userId);
+    if (!user) notFound("User");
     return delay(clone(user));
   }
 
+  async getMyFacility() {
+    const s = requireSession();
+    if (!s.facilityId) return delay(null);
+    const facilityId = s.facilityId;
+    return delay(clone(getDb().facilities.find((f) => f.id === facilityId) ?? null));
+  }
+
   // ── Training content ────────────────────────────────────
-  async listModules() {
+  /** ACTIVE only, except for a Super Admin — the set `assignTraining` will accept. */
+  async listAssignableModules() {
     const s = requireSession();
     const modules = getDb().modules.filter((m) => s.role === "SUPER_ADMIN" || m.status === "ACTIVE");
     return delay(clone(modules));
-  }
-
-  // ── Assignments & progress ──────────────────────────────
-  async listAssignments(filter: { userId?: ID; moduleId?: ID } = {}) {
-    const s = requireSession();
-    const rows = getDb().assignments.filter(
-      (a) =>
-        inScope(s, a.facilityId) &&
-        (s.role !== "LEARNER" || a.userId === s.userId) &&
-        (!filter.userId || a.userId === filter.userId) &&
-        (!filter.moduleId || a.moduleId === filter.moduleId),
-    );
-    return delay(clone(rows));
-  }
-
-  async listProgress(filter: { userId?: ID; moduleId?: ID } = {}) {
-    const s = requireSession();
-    const db = getDb();
-    // Progress has no facilityId of its own — it's scoped through its user (validated parent).
-    const facilityOf = new Map(db.users.map((u) => [u.id, u.facilityId]));
-    const rows = db.progress.filter(
-      (p) =>
-        inScope(s, facilityOf.get(p.userId) ?? null) &&
-        (s.role !== "LEARNER" || p.userId === s.userId) &&
-        (!filter.userId || p.userId === filter.userId) &&
-        (!filter.moduleId || p.moduleId === filter.moduleId),
-    );
-    return delay(clone(rows));
   }
 
   // ── Scenario player (F1) ────────────────────────────────
@@ -364,12 +319,6 @@ export class MockDataService implements DataService {
   saveCheckpoints = content.saveCheckpoints;
   saveAssessment = content.saveAssessment;
   setModuleStatus = content.setModuleStatus;
-
-  // ── Demo tooling ────────────────────────────────────────
-  async resetDemoData() {
-    resetStore();
-    return delay(undefined);
-  }
 
   subscribe(listener: () => void) {
     return subscribe(listener);

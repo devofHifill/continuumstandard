@@ -112,9 +112,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function Sidebar({ session, onClose }: { session: Session; onClose?: () => void }) {
   const pathname = usePathname();
-  const facility = useQuery(`facility:${session.facilityId}`, () =>
-    session.facilityId ? data.getFacility(session.facilityId) : Promise.resolve(null),
-  );
+  const facility = useQuery(`facility:${session.facilityId}`, () => data.getMyFacility());
 
   return (
     <>

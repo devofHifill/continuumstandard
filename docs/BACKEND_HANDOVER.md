@@ -49,6 +49,29 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
+**The client that does all this now exists** (`web/src/lib/data/api/`, B7.1). It sends
+`credentials: "same-origin"`, translates the error envelope into the five `ServiceError` codes,
+and implements the whole `DataService` interface — so this section is no longer only a
+specification: both sides of it have been exercised together in a browser against real Postgres.
+Two consequences worth knowing if you change the contract:
+
+- **A new endpoint needs no client change beyond one method**, but `lib/data/api/routes.test.ts`
+  will fail if a path or verb stops matching the route files. That is deliberate — it is the only
+  check that catches a renamed route before somebody clicks the button.
+- **The success envelope's single key is load-bearing.** Each method unwraps the key its endpoint
+  returns (`{ items }`, `{ item }`, `{ summary }`, `{ facility }`, …). Renaming one is a breaking
+  change that no type checker will catch, because both sides are `unknown` at the wire.
+- **Reads scoped to the caller take no id, deliberately** (B7.5). `GET /me`, `GET /me/facility`
+  and `GET /me/training…` answer only about whoever is signed in, so none of them needs a rule
+  saying you may not ask about somebody else. If you add a read that a screen only ever requests
+  for the current user, prefer the same shape — `GET /me/…` — over an id-taking route plus an
+  authorisation check. `GET /me/facility` exists precisely because the id-taking alternative
+  would have needed a second rule: the sidebar shows the facility name to **learners**, and the
+  server's facility-scoping helper requires an admin.
+- **`GET /modules` is not `/admin/modules`.** The admin one is the Super Admin's content list and
+  refuses everybody else; `GET /modules` is what a Facility Admin's assignment picker reads, and
+  returns ACTIVE modules only — the set `assignTraining` accepts.
+
 **Built and verified: auth (B2), accounts & facilities (B3) and the whole training and learning API (B4) — content and publishing, assignments, the scenario player, progress, the knowledge check, the learner views, and the facility and platform reports** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
@@ -305,8 +328,8 @@ All of these are older than that baseline, so the app adds no extra limit. One e
 ## 7. Known limitations of the frontend build
 
 - **All data lives in localStorage.** Each browser has its own copy, so two people never see each other's changes. **Reset demo data** in the toolbar restores the seed data.
-- **Emails aren't sent.** Invite and reset links go to a demo "outbox" shown in the toolbar.
-- **The demo toolbar and its one-click account switcher must be removed or disabled in production.** It is hidden on public pages, but present in the app.
+- **Emails aren't sent in the demo build.** Invite and reset links go to a demo "outbox" shown in the toolbar and, for an invited account, as an "Open invite" link on the sign-in page — a live set-password link rendered into a page, which is right for a demo with no mail provider and wrong anywhere else. B6 sends real mail through Postmark or Resend, and B7.4 takes the outbox out of a deployed build.
+- ~~**The demo toolbar and its one-click account switcher must be removed or disabled in production.**~~ **Done (B7.4), and it needed more than the flag.** Both were already hidden behind `NEXT_PUBLIC_DEMO_TOOLS`, but a build with the flag off still *contained* them, the seeded account list and the shared demo password — hiding a branch does not remove a module from the bundle. `next.config.ts` now swaps the demo modules for inert ones at build time, and `npm run check:bundle` fails the build if any demo marker is present with the flag off (or absent with it on). **If you add a demo-only affordance, put it in its own module and add a marker to that check** — a guard nobody extends stops being a guard.
 - **Placeholder content** (D14): the videos, checkpoints, rationales and quiz questions are synthetic and labelled. The sample video is a public test stream.
 - **Public site** (F6): it is a port of the client's static site.
   - Images are hot-linked from Pexels.

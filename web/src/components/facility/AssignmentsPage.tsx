@@ -28,8 +28,9 @@ export function AssignmentsPage() {
 }
 
 function AssignForm({ preselected }: { preselected: string | null }) {
-  // listModules() returns only ACTIVE modules to a Facility Admin — drafts can't be assigned.
-  const modules = useQuery("modules", () => data.listModules());
+  // ACTIVE modules only — drafts and withdrawn modules can't be assigned, and offering one
+  // the next request would refuse is worse than not offering it.
+  const modules = useQuery("modules", () => data.listAssignableModules());
   const learners = useQuery("facility-learners", () => data.listFacilityLearners());
   const assignments = useQuery("facility-assignments", () => data.listFacilityAssignments());
 

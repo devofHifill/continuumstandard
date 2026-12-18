@@ -14,7 +14,6 @@ import type {
   LearnerProgress,
   ProgressStatus,
   Session,
-  TrainingAssignment,
   TrainingModule,
   User,
 } from "@/lib/types";
@@ -37,8 +36,16 @@ export interface DataService {
   // ── Auth ────────────────────────────────────────────────
   login(email: string, password: string): Promise<Session>;
   logout(): Promise<void>;
-  /** Current session, or null when signed out. Synchronous so the UI can read it on render. */
-  getSession(): Session | null;
+  /**
+   * Current session, or null when signed out. Synchronous so the UI can read it on render.
+   *
+   * `undefined` means **not yet known** — the API implementation has to fetch the session
+   * behind its httpOnly cookie, and until that first request lands it cannot honestly answer
+   * either way (B7.2). Treating it as `null` would redirect every signed-in user to /login on a
+   * hard refresh. `useSession()` has always been typed for all three states and `AuthGate`
+   * shows a spinner for this one, so no screen needed changing. The mock never returns it.
+   */
+  getSession(): Session | null | undefined;
   /**
    * Re-check the session with "the server": signs out and throws UNAUTHENTICATED if the
    * account was deactivated or the facility switched off since login (F2.7).
@@ -58,24 +65,23 @@ export interface DataService {
   /** "Request a Demo" form. Public — no sign-in. Shows up in Super Admin → Demo Requests (D9). */
   submitDemoRequest(input: DemoRequestInput): Promise<void>;
 
-  // ── Facilities ──────────────────────────────────────────
-  /** Super Admin: all facilities. Facility Admin / Learner: only their own. */
-  listFacilities(): Promise<Facility[]>;
-  getFacility(id: ID): Promise<Facility>;
-
-  // ── Users ───────────────────────────────────────────────
-  /** Super Admin: everyone. Facility Admin: users in own facility. Learner: forbidden. */
-  listUsers(filter?: { role?: User["role"]; facilityId?: ID }): Promise<User[]>;
-  getUser(id: ID): Promise<User>;
+  // ── Your own account ────────────────────────────────────
+  /**
+   * The signed-in person's own record, and their facility (B7.5).
+   *
+   * These replaced `getUser(id)` and `getFacility(id)`, which the profile page and the sidebar
+   * only ever called with the session's own ids. Taking no id is not a convenience: a by-id
+   * read needs a rule saying you may not ask for somebody else's, and the facility name is
+   * shown to learners, for whom `resolveFacility` refuses. Scoping to "mine" removes the
+   * question rather than answering it twice.
+   */
+  getMyProfile(): Promise<User>;
+  /** Null for a Super Admin, who belongs to no facility — a normal answer, not an error. */
+  getMyFacility(): Promise<Facility | null>;
 
   // ── Training content ────────────────────────────────────
-  /** Super Admin sees all statuses; everyone else sees ACTIVE modules only. */
-  listModules(): Promise<TrainingModule[]>;
-
-  // ── Assignments & progress ──────────────────────────────
-  /** Scoped like listUsers; a Learner gets only their own assignments. */
-  listAssignments(filter?: { userId?: ID; moduleId?: ID }): Promise<TrainingAssignment[]>;
-  listProgress(filter?: { userId?: ID; moduleId?: ID }): Promise<LearnerProgress[]>;
+  /** The modules an admin may assign. ACTIVE only, which is what `assignTraining` accepts. */
+  listAssignableModules(): Promise<TrainingModule[]>;
 
   // ── Scenario player (F1) ────────────────────────────────
   /**
@@ -163,9 +169,6 @@ export interface DataService {
   /** Publish (ACTIVE), unpublish to DRAFT (only if never assigned) or DISABLE (no new assignments). */
   setModuleStatus(id: ID, status: ModuleStatus): Promise<TrainingModule>;
 
-  // ── Demo tooling ────────────────────────────────────────
-  /** Restore the seed data and sign out. Mock only; the real API won't have this. */
-  resetDemoData(): Promise<void>;
   /** Subscribe to data/session changes (for React's useSyncExternalStore). */
   subscribe(listener: () => void): () => void;
 }

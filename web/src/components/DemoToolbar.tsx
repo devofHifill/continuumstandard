@@ -3,9 +3,15 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button, Modal } from "@/components/ui";
-import { data } from "@/lib/data";
 import { useHydrated, useSession } from "@/lib/data/hooks";
-import { DEMO_TOOLS_ENABLED, demoSignIn, getNetworkFailure, listDemoAccounts, setNetworkFailure } from "@/lib/data/mock/demo";
+import {
+  DEMO_TOOLS_ENABLED,
+  demoSignIn,
+  getNetworkFailure,
+  listDemoAccounts,
+  resetDemoData,
+  setNetworkFailure,
+} from "@/lib/data/mock/demo";
 import { endSession } from "@/components/shell/AuthGate";
 import { ROLE_LABEL, roleHome } from "@/lib/auth/roles";
 
@@ -44,7 +50,7 @@ export function DemoToolbar() {
 
   async function reset() {
     setBusy(true);
-    await endSession(router, "signed-out", () => data.resetDemoData());
+    await endSession(router, "signed-out", () => resetDemoData());
     setBusy(false);
     setConfirmReset(false);
   }
