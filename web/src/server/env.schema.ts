@@ -126,3 +126,38 @@ export const mediaEnvSchema = z.object({
 });
 
 export type MediaEnv = z.infer<typeof mediaEnvSchema>;
+
+/**
+ * Transactional email (B6, decision BD9).
+ *
+ * Optional, like the media settings and for the same reason: local development, the client
+ * preview and the tests all run without a mail provider, and B6.1 cannot even start until the
+ * client's DNS carries SPF and DKIM records — nor has BD9 chosen between Postmark and Resend.
+ *
+ * What is *not* optional is being clear about which of those is true. `MAIL_TRANSPORT=log` is
+ * local-only and refuses elsewhere; `none` refuses everywhere, naming what is missing. Neither
+ * ever drops a message quietly.
+ */
+export const mailEnvSchema = z.object({
+  /**
+   * How mail leaves this deployment.
+   *
+   * `log`  — write it to the server log; local development only, and enforced as such.
+   * `none` — do not send, and raise when something tries. The default, because a deployment
+   *          that has not configured mail has not configured mail.
+   *
+   * The provider values arrive with B6.1.
+   */
+  MAIL_TRANSPORT: z.enum(["log", "none"]).default("none"),
+
+  /**
+   * The From address. Must be on a domain whose SPF and DKIM records name the provider, or the
+   * mail will be sent and then quietly binned by the recipient — the worst of both outcomes.
+   */
+  MAIL_FROM: z.email("must be an email address, e.g. noreply@example.com").optional(),
+
+  /** Where demo-request notifications go (B6.3). Several addresses, comma-separated. */
+  MAIL_LEADS_TO: z.string().trim().min(1).optional(),
+});
+
+export type MailEnv = z.infer<typeof mailEnvSchema>;

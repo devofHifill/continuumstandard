@@ -206,6 +206,27 @@ What this means for the frontend: **nothing changes.** No component, prop or con
 
 Still to come: direct upload from the editor and duration read from Mux (B5.1–B5.2), which need a Mux account. Until then an author can paste a playback id from Mux's dashboard.
 
+## 5a. Email (B6.2)
+
+Four templates live in `web/src/server/mail/templates.ts` — learner invite, admin invite,
+password reset, and the demo-request notification — each returning a subject, a plain-text body
+and an HTML body. Nothing above them knows which provider sends the mail, because none is
+chosen yet: BD9 says "Postmark **or** Resend", and the sending domain needs SPF and DKIM records
+on the client's DNS (B6.1).
+
+What a reviewer of the frontend needs to know:
+
+- **No response has ever carried an invite or reset link, and none ever will.** An API that
+  hands the caller a link for somebody else's account is an account-takeover endpoint wearing a
+  helpful face. The links are emailed; in local development they are written to the server log,
+  and the transport **refuses to run** in any other environment.
+- **A failed send does not fail the request.** The account, token and activity line are already
+  committed by then, so the error is logged and the request succeeds. The remedy is the
+  *Resend invite* button that has existed since B3.5 — if an administrator hears that nothing
+  arrived, pressing it issues a fresh link and invalidates the old one.
+- **`POST /auth/password-reset` still answers identically** whether or not the address exists,
+  and sends nothing when it does not. Verified byte-for-byte.
+
 **Captions** are a WebVTT file on `ScenarioVideo.captionsUrl`. The player shows a CC toggle when one exists. The current file is a placeholder, and real captions must come with each client video (accessibility requirement).
 
 ---

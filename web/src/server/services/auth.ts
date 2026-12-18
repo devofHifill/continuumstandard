@@ -150,7 +150,7 @@ export async function logout(token: string | null): Promise<void> {
 export async function requestPasswordReset(
   email: string,
   baseUrl: string,
-): Promise<{ to: string; link: string } | null> {
+): Promise<{ to: string; name: string; link: string } | null> {
   const account = await repo.findAccountByEmail(email);
   if (!account || account.status !== "ACTIVE") return null;
   if (account.role !== "SUPER_ADMIN" && account.facilityIsActive !== true) return null;
@@ -166,7 +166,7 @@ export async function requestPasswordReset(
     expiresAt: new Date(Date.now() + TOKEN_LIFETIME_MS.RESET),
   });
 
-  return { to: account.email, link: `${baseUrl}/reset-password?token=${token}` };
+  return { to: account.email, name: account.name, link: `${baseUrl}/reset-password?token=${token}` };
 }
 
 /** Create an invite link for a newly added account (used by B3.4/B3.5). */

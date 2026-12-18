@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24) and signed video playback (B5.3, §5.25). **B4 is complete, and B5 is part-built**: the **video provider** box is real for playback, and still needs a Mux account for upload. Not real: the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25) and the transactional emails (B6.2, §5.26). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, and signed video playback (B5.3): see §5.25. B4 is complete; B5 is 1/6, the rest waiting on a Mux account.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, and the email templates (B6.2): see §5.26. B4 is complete; B5 is 1/6 and B6 is 1/6, both waiting on accounts and DNS rather than on code.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1504,6 +1504,112 @@ Honest accounting, since this talks to a service no account exists for yet:
 That last row is the point of writing the table. The work is complete and the risk is real, and a
 test that mocked Mux's edge would only ever have agreed with me.
 
+### 5.26 Mail nobody can send yet (B6.2) 🛠 Built
+
+Four emails: a learner invite, an administrator invite, a password reset, and a notification
+when somebody asks for a demo. None of them can actually be delivered — BD9 has not chosen
+between Postmark and Resend, and the sending domain needs DNS records only the client can add.
+
+That sounds like a reason to wait. It is actually the useful case to study, because it forces
+the question **what part of "send an email" is provider-specific?** The answer is: almost none
+of it.
+
+```
+service decides something happened        →  Notification { to, name, link }
+notify.ts picks the words                 →  templates.ts  → { subject, text, html }
+transport.ts decides how it leaves        →  log | none | (provider, B6.1)
+```
+
+The provider occupies one of three slots in one `switch`. Everything above it — the wording,
+the escaping, the link lifetimes, the decision not to fail the request — is work that had to
+happen regardless, and it is all testable today.
+
+#### Escaping is not politeness here, it is the feature
+
+Two of these emails carry text a stranger typed into a public form. The lead notification
+interpolates a name, an organization and a free-text message straight from the website.
+
+```
+Subject: Demo request from Acme
+Bcc: attacker@example.test
+```
+
+That is one value, with a newline in it. **Mail headers are newline-delimited**, so a line break
+inside a subject is not a formatting bug — it is a second header, chosen by whoever filled in the
+form, and `Bcc` is the interesting one to choose. So subjects go through `headerSafe`, which
+strips CR, LF and tab, and every interpolated value in an HTML body goes through `escapeHtml`.
+
+Both live in the module that *builds* messages, not in each template, because "remember to
+escape" is not a safety property — it is a hope. The tests feed deliberately hostile values
+through every template and assert that no `<script>` or `<img` survives.
+
+| Where the value goes | The risk if raw | The guard |
+|---|---|---|
+| HTML body | script/markup injection into an inbox | `escapeHtml` |
+| Subject line | **header injection** — extra recipients | `headerSafe` |
+| Text body | none — it is already plain text | none needed |
+
+#### "This link works for 7 days" should not be a sentence somebody typed
+
+The invite token lasts `TOKEN_LIFETIME_MS.INVITE`; the reset token lasts
+`TOKEN_LIFETIME_MS.RESET`. The emails say so by *reading those constants*:
+
+```ts
+const inviteLife = describeLifetime(TOKEN_LIFETIME_MS.INVITE);  // "7 days"
+```
+
+Hard-coding "7 days" would work perfectly until the day somebody shortens the window, after
+which the product lies to its users in writing and no test fails. This is the same instinct as
+B4.8's single definition of "completed" and B5.3's reading the expiry from configuration:
+**one fact, one place, everything else derives.**
+
+#### Refusing is a feature; dropping is a bug
+
+The two transports that exist both decline to send, and they decline differently on purpose:
+
+| Transport | Behaviour | Why it exists |
+|---|---|---|
+| `log` | writes the message to the server log, **and raises if `APP_ENV` is not `local`** | walk the whole flow with no provider |
+| `none` | raises, naming what is missing | the default — an unconfigured deployment is unconfigured |
+
+The guard inside `log` is the interesting one. An invite link in a log file **is a live
+credential**, sitting somewhere read by more people and kept for longer than whoever wrote the
+line expected. That rule existed before B6.2 as an `if` at each call site; moving it inside the
+transport means a new call site cannot forget it.
+
+What neither transport does is succeed quietly. A dropped message is the worst outcome available:
+the administrator sees a learner created, the learner waits for an email that was never
+attempted, and nothing anywhere says so.
+
+#### But a failed send must not fail the request
+
+This looks like it contradicts the last point, and the distinction is worth being precise about.
+
+By the time anything is sent, the caller's transaction has **already committed**: the account
+exists, the token exists, the activity line is written. If delivery then fails, rolling all of
+that back would leave an administrator looking at "something went wrong" next to an account that
+may or may not exist — strictly worse than an account that exists but was not announced.
+
+So the failure is logged as an error (naming the kind and the recipient, **never the link**) and
+swallowed, because the product already has the remedy: *Resend invite* has existed since B3.5.
+**The question to ask is not "did this step fail?" but "what can the person in front of the
+screen do about it?"** Here, pressing a button that already exists.
+
+#### What the verification actually looked at
+
+Not "did the endpoint return 200" — it would have, with no mail layer at all. The check read
+**what the server sent**: four rendered messages for five send-triggering requests.
+
+The fifth was a password reset for an address that does not exist, and it produced no mail,
+which is the B2 enumeration defence still holding: both responses stayed byte-for-byte
+identical, and `deliverNotification(kind, null)` returns quietly rather than branching on
+whether the account was found.
+
+One template was changed by a failing test: the administrator invite said nothing about what to
+do if it was unexpected, while the learner invite did. An administrator invitation is exactly as
+unsolicited as a learner's, so the template gained the sentence rather than the test losing the
+assertion.
+
 ---
 
 ## 6. Trade-offs we made (and the alternatives)
@@ -1803,6 +1909,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 160 | 2026-12-17 | LLD | `source_url` became nullable **with** a check constraint requiring a URL or a playback id | Dropping NOT NULL alone permits a row that nothing can play: saved happily by the editor, met as a blank player by a learner. Same move as B4.4's unique index — a rule nobody has to remember | Application-only validation; a `video_kind` discriminator column (more schema for the same guarantee) |
 | 161 | 2026-12-17 | LLD | Repositories return `StoredVideo` (both addresses, neither chosen); a service resolves it into `ScenarioVideo` | Composing a playable URL needs a private key, an expiry and a decision about the viewer — none of which belong in a repository. The type checker then named all three call sites, and the frontend learned nothing: the vendor stops at one file | `toVideo` signing directly (a key in the data layer); a `muxPlaybackId` field on the client type (Mux's name in every component and contract test) |
 | 162 | 2026-12-17 | LLD | The playback margin is read from `MUX_PLAYBACK_SLACK_SEC`; the constant in `mux.ts` is a fallback, and the local value is deliberately unequal to it | The setting was validated, documented and printed by `check:env` while nothing read it — and the HTTP check asserting the lifetime passed anyway, because the configured value happened to equal the default. Equal numbers on both sides of an assertion prove nothing and look identical to a passing test | Leaving the constant as the only source (a setting that lies); asserting the lifetime loosely (`> duration`), which the bug would also have satisfied |
+| 163 | 2026-12-18 | LLD | Escaping and header-stripping live in the message builder, not in each template | "Remember to escape" is a hope, not a safety property. Two of these emails interpolate text a stranger typed into a public form, and a newline in a *subject* is header injection — mail headers are newline-delimited, so `Subject: …\\nBcc: …` adds a recipient | Escaping per template (one omission is a vulnerability); trusting the provider's SDK to sanitise (none promise to) |
+| 164 | 2026-12-18 | LLD | Link lifetimes in the email are read from `TOKEN_LIFETIME_MS`, not written as prose | "This link works for 7 days" is correct until somebody shortens the window, after which the product lies in writing and no test fails. Same instinct as one definition of "completed" (#154) | Hard-coded wording; omitting the lifetime (leaves people guessing why a link stopped working) |
+| 165 | 2026-12-18 | HLD | Delivery is a transport seam with `log` and `none`; the provider is one function added in B6.1 | BD9 picked the category but not the provider, and the sending domain needs the client's DNS. Almost nothing about "send an email" is provider-specific, so waiting would have idled the wording, the escaping and the failure policy — all testable now | Picking a provider unilaterally; waiting for B6.1 and writing templates against its SDK |
+| 166 | 2026-12-18 | LLD | The `log` transport **raises** outside local development instead of staying quiet | An invite link in a deployed log is a live credential. The rule existed as an `if` at each call site; inside the transport, a new call site cannot forget it | A per-call-site check (forgettable); logging a redacted line (still implies delivery happened) |
+| 167 | 2026-12-18 | LLD | A failed send is logged and swallowed; the request still succeeds | The transaction has already committed — the account, token and activity line exist. Rolling back would show "something went wrong" beside an account that may or may not exist. The remedy already ships: "Resend invite" (B3.5) | Failing the request (destroys a valid account); retry queue (B6.1 territory, and the button is simpler) |
 
 ---
 
@@ -1810,6 +1921,9 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **"We can't finish this yet" is usually a claim about one layer.** Email could not be *delivered* — no provider chosen, no DNS — and the instinct was to wait. But the wording, the escaping, the link lifetimes and the failure policy are none of them provider-specific; the provider turned out to occupy one slot in one `switch`. Asking "which layer is actually blocked?" converted a blocked phase into one task done and one task honestly waiting |
+| 2026-12-18 | **Distinguish "this step failed" from "the user is stuck".** A send failure after a committed transaction is not worth destroying a valid account over — the administrator can press *Resend invite*, which already existed. But a *silent* failure is intolerable, because nobody learns anything. The pair of rules that follows: never swallow quietly, and never roll back something the person can recover from with a button |
+| 2026-12-18 | **A guard at every call site is a guard you will forget once.** "Never log an invite link outside local" was an `if` repeated in eight route handlers. Moving it inside the transport made it impossible for a ninth to miss — and turned an invariant that lived in reviewers' heads into one a test can assert |
 | 2026-12-17 | **A test whose expected value comes from the same place as the code is a tautology — and it reads exactly like a passing test.** `MUX_PLAYBACK_SLACK_SEC` was parsed, range-checked, documented and printed, and nothing read it; the HTTP check on the token's lifetime passed because the configured value happened to equal the hard-coded default. No failure could have found this. What found it was rereading the assertion and asking *what would break if the code were wrong* — and the answer was nothing. Where a test compares against a configured value, configure something that cannot coincide with the default |
 | 2026-12-17 | **When you integrate with a service you cannot test against, read its implementation, not its prose.** Mux puts the JWT's `kid` in the claims, where the RFC and every JWT library put it in the header — so the obvious code typechecks, passes every local test, and fails only at Mux's edge. Documentation snippets disagreed; the SDK's source settled it in one read. The details worth that effort are the ones where **a wrong answer still runs**, because nothing local will ever tell you. Pin them with a test that states the surprise, or someone will helpfully correct it back to the standard |
 | 2026-12-17 | **"Use a library" is advice with a reason attached — check whether the reason applies.** Hand-rolling a JWT is usually reckless, because JWT's famous vulnerabilities are real. They are all *verification* flaws. A signer never performs those steps, so the rule's justification is absent and 40 lines of `node:crypto` beat a dependency. What makes this a defensible decision rather than a lucky one is writing down the condition it rests on: if a `verify` ever lands in that file, the reasoning collapses |

@@ -1,5 +1,5 @@
 import { serverEnv } from "@/server/env";
-import { deliverInDevelopment } from "@/server/http/notify";
+import { deliverNotification } from "@/server/http/notify";
 import { authedRoute, json, readJson } from "@/server/http/route";
 import { learnerInputSchema, parseOrThrow } from "@/server/http/schemas";
 import { createLearner, listFacilityLearners } from "@/server/services/users";
@@ -20,6 +20,6 @@ export const POST = authedRoute(async (request, { context, params }) => {
   const { id } = await params;
   const input = await readJson(request, (v) => parseOrThrow(learnerInputSchema, v));
   const { user, invite } = await createLearner(context, input, id, serverEnv().SITE_BASE_URL);
-  deliverInDevelopment("learner invite", invite);
+  await deliverNotification("learner invite", invite);
   return json({ user }, 201);
 });

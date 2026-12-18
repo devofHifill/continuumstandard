@@ -1,4 +1,5 @@
 import { serverEnv } from "@/server/env";
+import { deliverNotification } from "@/server/http/notify";
 import { clientIp } from "@/server/http/request";
 import { json, readJson, route } from "@/server/http/route";
 import { parseOrThrow, passwordResetRequestSchema } from "@/server/http/schemas";
@@ -25,12 +26,12 @@ export const POST = route(async (request) => {
 
   const sent = await requestPasswordReset(email, serverEnv().SITE_BASE_URL);
 
-  // Delivery arrives in B6.2. Until then the link is logged in development only, so the flow
-  // can be walked end to end without a mail provider. Never logged in a deployed environment:
-  // a reset link in a log file is a live credential.
-  if (sent && serverEnv().APP_ENV === "local") {
-    console.log(`[dev] password reset for ${sent.to}: ${sent.link}`);
-  }
+  // B6.2: the same template and transport as every other notification. `sent` is null when no
+  // account matched, and `deliverNotification` returns quietly for null — which is what keeps
+  // this endpoint's single answer single. Branching on it here would make the response time
+  // depend on whether the address exists, and the whole point of `sameAnswer` is that it does
+  // not. A delivery failure is logged inside, never raised, for the same reason.
+  await deliverNotification("password reset", sent);
 
   return sameAnswer;
 });

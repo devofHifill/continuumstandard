@@ -1,4 +1,4 @@
-import { deliverInDevelopment } from "@/server/http/notify";
+import { deliverNotification } from "@/server/http/notify";
 import { authedRoute, json, readJson } from "@/server/http/route";
 import { adminInputSchema, parseOrThrow } from "@/server/http/schemas";
 import { createFacilityAdmin, listFacilityAdmins } from "@/server/services/users";
@@ -18,6 +18,6 @@ export const GET = authedRoute(async (_request, { context }) =>
 export const POST = authedRoute(async (request, { context }) => {
   const input = await readJson(request, (v) => parseOrThrow(adminInputSchema, v));
   const { user, invite } = await createFacilityAdmin(context, input, serverEnv().SITE_BASE_URL);
-  deliverInDevelopment("admin invite", invite);
+  await deliverNotification("admin invite", invite);
   return json({ user }, 201);
 });

@@ -7,7 +7,13 @@
  */
 import { fileURLToPath } from "node:url";
 import { loadEnvConfig } from "@next/env";
-import { appEnvSchema, dbEnvSchema, describeEnvError, mediaEnvSchema } from "../src/server/env.schema";
+import {
+  appEnvSchema,
+  dbEnvSchema,
+  describeEnvError,
+  mailEnvSchema,
+  mediaEnvSchema,
+} from "../src/server/env.schema";
 
 // fileURLToPath, not URL.pathname: on Windows the latter yields "/D:/..." which fs rejects.
 const projectDir = fileURLToPath(new URL("..", import.meta.url));
@@ -22,12 +28,23 @@ for (const [what, schema] of [
   ["server", appEnvSchema],
   ["database", dbEnvSchema],
   ["video hosting", mediaEnvSchema],
+  ["email", mailEnvSchema],
 ] as const) {
   const parsed = schema.safeParse(process.env);
   if (parsed.success) {
     console.log(`✓ ${what} environment is valid`);
     for (const [key, value] of Object.entries(parsed.data)) {
       console.log(`    ${key} = ${show(key, value)}`);
+    }
+    if (what === "email") {
+      const t = process.env.MAIL_TRANSPORT ?? "none";
+      console.log(
+        t === "none"
+          ? "    \u2192 No mail provider: invites, resets and lead notifications will not be delivered (B6.1)."
+          : t === "log"
+            ? "    \u2192 Mail goes to the server log. Local development only \u2014 it refuses to run elsewhere."
+            : `    \u2192 Mail goes out through ${t}.`,
+      );
     }
     if (what === "video hosting") {
       const configured = Boolean(process.env.MUX_SIGNING_KEY_ID && process.env.MUX_SIGNING_PRIVATE_KEY);
