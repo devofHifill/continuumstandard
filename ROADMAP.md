@@ -17,7 +17,7 @@ Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
 | Track | Status |
 |---|---|
 | Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
-| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 6/8, **B5 at 1/6**, **B6 at 3/6 with B6.1 half-built**, **B7 at 5/6, only the staging test left** — the frontend now talks to the real API (verified in a browser against local Postgres), a deployed build no longer contains the demo tooling and the data interface describes only what the screens use, and signed playback, the email templates and clients for both mail providers are built; B5 waits on a Mux account and the BD8 storage choice, B6's delivery on the client's mail account and DNS only, its Turnstile key on a Cloudflare account, and B7.6 on staging — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 6/8, **B5 at 1/6**, **B6 at 3/6 with B6.1 half-built**, **B7 at 5½/6** — the frontend talks to the real API, a deployed build contains no demo tooling, the data interface describes only what the screens use, and the MVP success test has been rehearsed end to end against real Postgres (B7.6 itself waits on a staging environment and on Q11 for its invite step), and signed playback, the email templates and clients for both mail providers are built; B5 waits on a Mux account and the BD8 storage choice, B6's delivery on the client's mail account and DNS only, its Turnstile key on a Cloudflare account, and B7.6 on staging — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
 
 Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
 

@@ -43,8 +43,10 @@ Validated by `web/src/server/env.schema.ts`. Run `npm run check:env` to test a s
 | `DATABASE_URL` | Docker container | — | staging Postgres container | production Postgres container | Reached over the Docker network by service name, so it never crosses the public internet and needs no TLS |
 | `SITE_BASE_URL` | `http://localhost:3000` | `https://continuum.fillforge.cloud` | staging URL | live domain | no trailing slash |
 | `SITE_ALLOW_INDEXING` | `false` | `false` | `false` | `true` | |
-| `AUTH_MODE` | `mock` | `mock` | `mock` | `mock` | Becomes `api` everywhere at B7.1, when the screens stop reading from localStorage. Until then `api` would redirect every visitor to `/login` |
-| `NEXT_PUBLIC_DEMO_TOOLS` | `true` | `true` | `false` | `false` | baked into the bundle at build time (B7.4) |
+| `AUTH_MODE` | `mock` | `mock` | `api` | `api` | `api` since B7.1: the proxy turns signed-out visitors away before a page is sent. Held at `mock` where the build still runs on browser storage, since there `api` would redirect every visitor to `/login` |
+| `NEXT_PUBLIC_DEMO_TOOLS` | `true` | `true` | `false` | `false` | **Build time, not run time.** B7.4 swaps the demo modules for inert ones when this is `false`, so the toolbar, the account switcher and the mock's seed are absent rather than hidden |
+| `NEXT_PUBLIC_DATA_SOURCE` | `mock` | `mock` | `api` | `api` | **Build time, not run time** — and the one to get wrong quietly. Unset means `mock`, so a deployment missing it serves a bundle running on browser storage with an idle Postgres beside it and nothing in the logs to say so. Setting it in `environment:` has no effect whatsoever |
+| `MAIL_TRANSPORT` | `log` | `none` | *(unset)* | *(unset)* | Passed through by the compose files, awaiting the provider account and DNS (Q11). `log` **refuses to run outside local** — an invite link in a deployed log is a live credential — so until a provider is configured, inviting anybody on staging fails loudly. That is what currently blocks B7.6's invite step |
 
 Variables added by later phases — Mux (B5), the email provider (B6), Turnstile (B6.3),
 Sentry (B9.3) — get a row here and a line in `.env.example` when that phase starts.

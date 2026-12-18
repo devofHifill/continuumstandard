@@ -2503,6 +2503,116 @@ null as a normal answer rather than an error, handled where it is displayed.
 
 ---
 
+### 5.33 The dress rehearsal (B7.6, locally) 🛠 Built
+
+B7.6 asks for the success test on staging, and staging does not exist yet. But "on staging" is
+one clause of the requirement; the rest of it — the whole journey, against the real API and a
+real database — needed nothing that was not already running.
+
+Worth doing rather than waiting, for a specific reason: **the learner's half of the product had
+never been run against the API.** B7.1 and B7.5 verified admin screens, because those were the
+screens that broke. The player, the decision checkpoints and the knowledge check had unit tests
+and a route-contract test, and no end-to-end exercise at all. After B7.5 turned up three live
+methods that had been throwing for a whole phase, "the tests pass" had stopped feeling like
+enough.
+
+#### What the deploy config would have done
+
+Before running anything, the staging compose was worth reading, because the test is supposed to
+run *there*:
+
+```yaml
+args:
+  NEXT_PUBLIC_DEMO_TOOLS: "false"
+```
+
+That is the whole list. **`NEXT_PUBLIC_DATA_SOURCE` was absent**, and it is a *build* argument —
+baked into the browser bundle, not read at run time. A staging deploy would have produced the
+mock build: every screen running on browser storage, with a Postgres container sitting idle
+beside it and nothing in the logs to suggest anything was wrong. Setting it in `environment:`
+later would do nothing whatsoever, which is the sort of thing that costs an afternoon.
+
+Two more in the same file. `AUTH_MODE` still defaulted to `mock` behind the comment
+`# becomes "api" at B7.1` — B7.1 was three commits ago, and the stale comment was the only
+record that the switch was owed. And the header pointed at a `.env.example` that did not exist
+in either directory.
+
+**A deployment file is code that runs once, in the worst conditions, under time pressure.**
+Reading it before the deploy rather than during one is the cheapest review there is.
+
+#### Running the test
+
+*A Facility Admin adds a learner → assigns a module → the learner accepts the invite, watches,
+answers a timed decision point, passes the check → the Facility Admin sees the result.*
+
+Every step against Postgres, in a browser:
+
+| Step | What proved it |
+|---|---|
+| Add a learner | `POST /learners` → 200, and B6.2's invite email rendered in the log with a real token |
+| Assign a module | `POST /facilities/fac-harbor/assignments` → 200, the table refetched once (B7.3) |
+| Accept the invite | The token resolved to "Welcome, Robin Vance" — `checkAuthToken` against the real row |
+| Watch | `GET /me/training/mod-intake/playback` → 200, the player showing `00:00 / 10:34` |
+| Decision point | The video **paused at exactly 00:30**, the prompt appeared, the answer posted, the rationale came back |
+| Second point | Paused at **01:35** — 95 seconds, which is what the row says |
+| Knowledge check | `POST …/assessment/attempts` → 201, **"Passed — 80%, 4 of 5"** |
+| The admin sees it | `Robin Vance │ De-escalation at Intake │ Completed │ 2/2 │ 80% · 1 attempt` |
+
+The two pauses are the detail worth keeping. `timestamp_sec` is 30 and 95 in the database, and
+the player stopped at 00:30 and 01:35. Nothing in a unit test can tell you that the number in a
+row became a pause in a video at the right second.
+
+Two things were worth deliberately arranging rather than just letting happen.
+
+**The score was aimed at the boundary.** Four right out of five is exactly 80%, against a pass
+mark of exactly 80% — so the run proves the comparison is `>=` and not `>`. A learner who scores
+precisely the pass mark passes. Answering all five correctly would have told us nothing about
+the one case anybody would argue about.
+
+**The answer key was checked, not assumed.** Before answering, the assessment response was read
+straight off the wire:
+
+```json
+{"id":"asm-intake-q1-opt-a","label":"Option A (correct in sample)"}
+```
+
+`id` and `label`, and no `isCorrect` anywhere in the payload — D6's rule holds against the real
+API, not only against the mock. (The placeholder questions name their own answer in the option
+*text*; that is seeded content, not a leak, and it is why this needed looking at rather than
+assuming either way.)
+
+#### The ten minutes that could not be skipped
+
+Completion requires the video actually watched — `hasWatchedToEnd` compares the furthest point
+reached against the duration, the server only ever increases that furthest point, and the player
+refuses to seek past it. Three independent mechanisms, all pointing the same way.
+
+Which means the rehearsal had to sit through the video in real time. That is not a flaw in the
+test; **it is the rule working**, and it is the same rule that stops a learner from clicking to
+the end and taking the quiz. A design that could be hurried through here could be hurried
+through by anybody.
+
+#### What is still blocked, and what no longer is
+
+Mail is the one that matters. `logTransport` **refuses to run outside local**, on purpose:
+
+> An invite link in a deployed log is a live credential, sitting somewhere that is read by more
+> people and kept for longer than whoever wrote the line expected.
+
+So on staging the invite step cannot run until a provider account and its DNS exist (Q11). The
+rehearsal worked only because `APP_ENV=local` let the link reach a log. That refusal is correct
+and should not be loosened to unblock a test — the compose now passes the mail variables
+through, so when the account arrives only `.env` changes.
+
+Video turned out *not* to be blocked, which was the opposite of what I expected. `toPlayableVideo`
+only demands a signing key when a video has a Mux playback id; the seeded module carries a plain
+HLS source, so playback works today and Q9 blocks the client's real content rather than the test.
+
+What is left for B7.6 proper is the VPS: the staging stack has never been stood up. That is now
+a deployment exercise rather than a debugging one, which is the point of having rehearsed.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -2837,6 +2947,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 197 | 2026-12-18 | LLD | **Add `GET /modules` returning ACTIVE modules to any admin** | `/admin/modules` calls `requireSuperAdmin`, so the Facility Admin's assignment picker had no endpoint it was allowed to call. ACTIVE-only because `assignTraining` rejects DRAFT and DISABLED — a picker offering a choice the next request refuses is a worse failure than a shorter list | Widen `/admin/modules` to all admins (a Facility Admin would see drafts they cannot assign); filter client-side (the same drafts, sent over the wire); reuse `listFacilityAssignments` (it holds assigned modules, not assignable ones) |
 | 198 | 2026-12-18 | LLD | **Move `resetDemoData` from `DataService` to `mock/demo`** | It is demo tooling, and only one implementation could ever honestly answer it — the API client's version existed solely to refuse. The interface should describe what the product does; B7.4 had already given the demo tooling its own home | Keep it on the interface (every implementation answers for a button that exists in one build); keep it and let the API version resolve silently (somebody presses "Reset" and believes it worked) |
 | 199 | 2026-12-18 | Process | **Confirm a "no callers" list with a grep before deleting from it** | Three of the seven methods B7.1 recorded as callerless had callers, one of them in `AppShell`, which is on every signed-in page. The claim had already been written into a commit message, a tracker row and a learning-doc section before anything checked it. The grep was one command | Trust the earlier record (it was mine, and it was wrong); rely on `tsc` after deletion (it would have caught these three, but only after the broken state had shipped in B7.1); rely on browser testing (it had already missed them once) |
+| 200 | 2026-12-18 | HLD | **Set `NEXT_PUBLIC_DATA_SOURCE=api` as a build argument in the staging and production compose files** | It was absent from both, and it is baked into the browser bundle at build time. A staging deploy would have shipped the mock build — every screen on browser storage, an idle Postgres beside it, and nothing in the logs to say so. Setting it in `environment:` later would have done nothing at all | Set it at run time (impossible: `NEXT_PUBLIC_*` is substituted during the build); leave it to whoever deploys (the failure is silent, which is the worst kind to leave to a checklist) |
+| 201 | 2026-12-18 | HLD | **Default `AUTH_MODE` to `api` in both deployed environments** | It was held at `mock` while the frontend ran on browser storage, where server-side enforcement would have bounced every visitor of the demo build. B7.1 ended that, and the only record of the debt was a stale comment reading "becomes api at B7.1" | Leave the default and set it in `.env` (the safe value should be the one you get by doing nothing); remove the variable (useful for debugging a mock build) |
+| 202 | 2026-12-18 | Process | **Rehearse the success test locally before building the environment it is specified to run on** | The learner journey — player, decision points, knowledge check — had never been exercised against the API, only unit-tested. Everything but the words "on staging" could run against the Postgres already on the machine, so a bug there would otherwise have surfaced during a first deploy, mixed in with infrastructure problems | Wait for staging (debugging the app and the deployment at the same time); trust the unit tests (B7.5 had just shown three live methods throwing with every test green) |
+| 203 | 2026-12-18 | LLD | **Leave `logTransport`'s refusal to run outside local in place, and let it block the staging invite step** | An invite link in a deployed log is a live credential in a file that is read by more people and kept longer than whoever wrote the line expected. The test being blocked is the guard working, not a problem with the guard | Allow `log` on staging to unblock the test (writes live credentials to a log); add a staging-only exception (the same thing with a name that makes it sound considered) |
 
 ---
 
@@ -2844,6 +2958,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **Read the deployment files before the deployment, not during it.** The staging compose would have built the mock bundle, because the one build argument that selects the data layer was missing — a failure with no error, no log line and an idle database. Deployment config is code that runs once, in the worst conditions, under time pressure; it deserves a review when nobody is waiting for it |
+| 2026-12-18 | **A stale comment is a debt nobody is tracking.** `AUTH_MODE: ${AUTH_MODE:-mock} # becomes "api" at B7.1` was the only record that server-side route protection was still switched off, three commits after B7.1 shipped. A comment that describes a future change becomes a lie the moment that change lands, and nothing fails when it does |
+| 2026-12-18 | **Rehearse the end-to-end test in the cheapest environment that can run it.** Everything in B7.6 except the words "on staging" ran against the Postgres already on this machine. Had the learner journey been broken — and after B7.5, that was not a safe assumption — the alternative was discovering it during a first deploy, with infrastructure problems mixed in |
+| 2026-12-18 | **The parts of a test you cannot hurry are often the rule being enforced.** Completion needs the video genuinely watched, guarded three ways: the server only increases the furthest point reached, the player refuses to seek past it, and the threshold is 98% of the duration. Sitting through ten minutes was the design working — a test that could skip it would be testing a product a learner could skip too |
+| 2026-12-18 | **A guard that blocks your test is not automatically in your way.** The log mail transport refuses to run outside local, so the invite step cannot run on staging until a real provider exists. Loosening it would have put live set-password links into a deployed log file to save waiting for an account. The right move was to pass the provider variables through and leave the refusal alone |
 | 2026-12-18 | **A graceful fallback is also a way of hiding a failure.** Three methods threw on every signed-in page for an entire phase and nothing looked broken, because `useQuery` turns a rejection into an error state and the sidebar renders `facility.data?.name ?? " "`. The blank space was the bug report, and it is not one anybody reads. When a degradation is gentle, ask what it would look like if the call were failing — and whether you could tell |
 | 2026-12-18 | **Verify a "nothing uses this" claim before you act on it, even when the claim is your own.** B7.1's list of seven callerless methods was written from memory; three had callers, including one in the application shell. One grep disproved it. By then the claim was in a commit message, a tracker row and a learning-doc section — a wrong fact propagates into documentation at the speed you write it |
 | 2026-12-18 | **Test coverage of screens is not coverage of shared components.** The bug was in `AppShell`, which every signed-in page renders, yet opening three pages did not reveal it. What a page *contains* is not what a page *tests* — and the most widely rendered component was the least checked, because it is background in every screenshot |
