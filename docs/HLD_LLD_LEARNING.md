@@ -2079,6 +2079,167 @@ those**. Before that mutation, those tests were a hope.
 
 ---
 
+### 5.30 Swapping the backend out from under the screens (B7.1–7.3) 🛠 Built
+
+The whole frontend was built against `MockDataService`. B7 replaces it with one that talks to
+the real API, and the question the design has been waiting to answer since F0 is simply: **does
+anything above the interface have to change?**
+
+It did not. `ApiDataService` satisfies the same `DataService`, `tsc` passes, and not one page or
+component was touched. That is the Adapter pattern earning its keep rather than merely being
+named — and it is worth noticing *why* it worked, because it was not free. The interface was
+written in terms of what screens need (`listMyTraining` returns a composed row with status,
+attempts and next step) rather than what a database holds. A `DataService` shaped like tables
+would have pushed the joining into the components, and then every component would have had to
+change.
+
+#### The one thing that did change, and why it had to
+
+`getSession()` is **synchronous**, because the UI reads it during render:
+
+```ts
+getSession(): Session | null;   // before
+```
+
+The mock can answer that — the session is in `localStorage`. Over HTTP it is in an httpOnly
+cookie that only the server can resolve, so it has to be *fetched*, and between page load and
+the answer there is a state the signature cannot express: **not yet known**.
+
+`null` cannot stand in for it, and the reason is specific rather than aesthetic:
+
+```ts
+// AuthGate
+if (session === null) router.replace(`/login?next=${...}`);
+```
+
+Returning `null` while the first lookup is in flight would redirect every signed-in user to the
+sign-in page on a hard refresh, then back again when the answer arrived — the
+flash-of-signed-out bug, on every single page load.
+
+**The answer was already in the codebase.** `useSession()` has always been typed
+`Session | null | undefined`, because server rendering cannot read the browser's session either,
+and `AuthGate` already shows a spinner for the undefined case. The hook had been written for a
+three-state world from the start; only the interface underneath it was narrower than reality.
+
+```ts
+getSession(): Session | null | undefined;   // after — and no screen changed
+```
+
+The lesson generalises: **when a new implementation needs a state the interface cannot express,
+check whether the consumers already model it.** Here they did, and the fix was one line. Had
+they not, the honest options would have been to widen them too, or to hold the first render
+behind a bootstrap — both much larger changes.
+
+A related decision in the same place: when the startup lookup fails *with a network error*, the
+session stays `undefined` rather than becoming `null`. "We still don't know" is the truth, and
+throwing away a good session because of a flaky connection is the worse of the two errors.
+
+#### Guarding fifty endpoints against a typo
+
+Fifty methods, each with a path and a verb. A plural the route spells singular, or a `PUT` where
+the route exports `POST`, type-checks perfectly and fails when somebody clicks the button.
+
+So the paths were taken from the route files rather than from the handover document — and then
+guarded by a test that reads the App Router's own directory layout:
+
+```ts
+// drive every method with fetch stubbed, record what it asks for, match it against the routes
+const route = findRoute(call.path);                  // [param] is a wildcard
+expect(route?.verbs.has(call.method)).toBe(true);
+```
+
+Same shape as `server/db/rls.test.ts`: it reads the source, so it needs no server and no
+database and runs in CI. And like that one it **guards itself** — an empty route table would
+make every assertion pass vacuously, so it asserts the table was populated first.
+
+Proven by breaking it. Renaming `attempts` to `attempt` and flipping one `PUT` to `POST` failed
+exactly those two cases, and the message said what the route actually exports. Before that, the
+test was a hope.
+
+What it **cannot** check is the response *keys* — whether an endpoint answers `{ item }` or
+`{ items }`. That needed the real thing, which is the next section but one.
+
+#### A sign-out that undid itself
+
+The first version of `logout()`:
+
+```ts
+try { await request("POST", "/auth/logout"); }
+finally { this.session = null; this.notify(); }   // wrong
+```
+
+The reasoning sounded right: somebody who asked to leave should leave, even if the request
+failed. It is wrong because **the cookie is httpOnly and still valid**. Clearing only the local
+cache and redirecting means the next page load asks `/auth/session`, gets a perfectly good 200,
+and signs the user straight back in. A sign-out that undoes itself on refresh is worse than one
+that admits it failed.
+
+It also quietly invented a second rule. The handover says a `NETWORK` error leaves the user
+signed in and offers "Try again" — every other request in the app obeys that, and sign-out is not
+special enough to be the exception. It now clears on success, and on a 401, where the session is
+already gone and there is nothing to retry.
+
+The general form: **optimistic local state is only safe when the local copy is the source of
+truth.** Here the server held it, so being optimistic produced a lie the next page load exposed.
+
+#### A notification that would have been an infinite loop
+
+`AuthGate` re-validates the session on every navigation, and subscribes so it re-validates
+whenever data changes:
+
+```ts
+const check = () => void data.refreshSession().catch(...);
+check();
+return data.subscribe(check);          // refreshSession -> notify -> check -> refreshSession...
+```
+
+So `refreshSession` must notify **only when the session actually changed** — and compare *by
+value*, because every HTTP answer is a fresh object and an identical one must not count. The
+mock guards exactly the same way, which was the clue that this was a contract of the interface
+rather than an implementation detail. Confirmed in the browser: the request log stayed at two
+per query (React StrictMode in development) instead of running away.
+
+The converse exception is `saveProgress`, which does **not** notify. It fires every few seconds
+while a video plays; refetching every query on the page at that rate would make the player
+stutter, and nothing on screen depends on the saved position except the player, which already
+knows. B7.3's blunt "refetch everything" is right almost everywhere and wrong exactly there.
+
+#### Refusing loudly instead of being quietly wrong
+
+Seven interface methods — `listFacilities`, `getFacility`, `listUsers`, `getUser`,
+`listModules`, `listAssignments`, `listProgress` — have no endpoint and no caller. They were on
+the interface before the screens were written, and every real view turned out to want a composed
+row instead of a raw list.
+
+They throw, naming what to use instead. **A plausible-looking implementation would have been an
+invented one**, and a silent empty array is the shape of bug that gets diagnosed as "this
+facility has no learners" by somebody three weeks later. B7.5 removes them from the interface,
+which is the real fix; until then, refusing is the honest placeholder.
+
+#### Verifying it against the real thing
+
+A contract test proves the paths exist. Only a running system proves the response keys, the
+cookie flow and the composed shapes. So: the dev build was pointed at the API with a temporary
+gitignored `.env.development.local`, and driven in a browser against local Postgres.
+
+Signed in as a Facility Admin, the dashboard, learners list and progress matrix all rendered
+real data — which is the response keys confirmed, one endpoint at a time, by the only check that
+can confirm them. A resend-invite click produced `POST /learners/usr-h-l4/invite → 200`, a real
+token, **B6.2's rendered email in the server log**, and exactly one refetch afterwards: the
+client, the API, the database and the mail templates working as one system for the first time.
+
+And both halves of B7.2, which is what it was all for — signed in, a hard refresh stays on the
+page; signed out, the same URL redirects to `/login?next=/facility/learners`.
+
+#### The default stays on the mock
+
+`NEXT_PUBLIC_DATA_SOURCE` selects the backend and the mock is still the default. The API client
+works, but B7.6 — the success test end to end **on staging** — has not run, and until it has, the
+build the client previews should be the one known to work. Flipping a default is a decision that
+belongs with the test that justifies it, not with the code that makes it possible.
+
+---
+
 ## 6. Trade-offs we made (and the alternatives)
 
 Every design choice has a cost. Interviewers want to hear that you **know the alternatives**.
@@ -2396,6 +2557,14 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 180 | 2026-12-18 | LLD | **Treat any 2xx as a successful send** | Postmark documents 200 and Resend's reference states no success code at all, so an exact-match check would mean guessing at one provider's behaviour — and rejecting a 201 would log an error about mail that was delivered perfectly well | Match 200 only (brittle against an undocumented change); parse the body for a message id (Postmark and Resend disagree on its name) |
 | 181 | 2026-12-18 | LLD | **`MAIL_API_KEY` and `MAIL_FROM` are required by the schema once a provider is named**, not checked at send time | A deployment that names a provider without a key otherwise looks healthy right up until somebody adds their first learner. `check:env` and start-up both fail instead | Check at the first send (fails late, in front of an administrator); make them always required (breaks local development, tests and the client preview, none of which have a mail account) |
 | 182 | 2026-12-18 | LLD | **One `MAIL_API_KEY` for whichever provider is live**, not `POSTMARK_SERVER_TOKEN` and `RESEND_API_KEY` side by side | Only one provider can be in use at a time, and two names invite the deployment where both are set and the wrong one silently wins | A variable per provider (clearer at a glance, and creates a configuration that is ambiguous rather than invalid) |
+| 183 | 2026-12-18 | LLD | **Widen `getSession()` to `Session \| null \| undefined`** rather than make it async or hold the first render | Over HTTP the session is behind an httpOnly cookie and must be fetched, so there is a state between load and answer. `null` means signed out and `AuthGate` redirects on exactly that, which would bounce every user to /login on a hard refresh. `useSession()` was already typed for three states and already renders a spinner for the third, so this changed one line and no screen | Make `getSession` async (every screen becomes a loading state); hold the whole app behind a bootstrap promise (a blank page on every load); keep `null` and special-case it in `AuthGate` (the same bug, moved somewhere less visible) |
+| 184 | 2026-12-18 | LLD | **A failed session lookup leaves the session unknown, not null** | "We still don't know" is the truth. Treating a dropped connection as "signed out" throws away a valid session and sends the user back to sign in for no reason | Treat any failure as signed out (simpler, and loses sessions on a flaky connection); retry in a loop (hides the problem and delays the first render) |
+| 185 | 2026-12-18 | LLD | **`logout()` clears the local session only on success, or on a 401** | The cookie is httpOnly and still valid, so clearing only the local cache means the next page load gets a 200 from `/auth/session` and signs the user back in — a sign-out that undoes itself. It also contradicts the rule that a NETWORK error leaves the user signed in | Clear optimistically in a `finally` (what the first version did, and wrong for the reason above); clear and also delete the cookie client-side (impossible: httpOnly is the point) |
+| 186 | 2026-12-18 | LLD | **`refreshSession` notifies only when the session changed, compared by value** | `AuthGate` calls it from inside a `subscribe` callback, so an unconditional notification is an infinite loop. Every HTTP answer is a fresh object, so identity comparison would not help | Notify always (a loop); never notify (a renamed user's name never updates in the header); compare by identity (every answer looks like a change) |
+| 187 | 2026-12-18 | LLD | **`saveProgress` is the one mutation that does not notify** | It fires every few seconds during playback; refetching every query on the page at that rate would make the player stutter, and nothing on screen depends on the saved position except the player | Notify like everything else (a stuttering player); a per-key cache invalidation scheme (correct, and a library's job rather than a hand-rolled one) |
+| 188 | 2026-12-18 | LLD | **Guard the 50 endpoint paths with a test that reads the App Router's directory layout** | A wrong path or verb type-checks perfectly and fails only when somebody clicks the button. Reading the source rather than the running system means it needs no server or database and runs in CI | Trust the handover document (partly specification, partly record); integration tests per endpoint (slow, needs a database); manual clicking (does not survive a refactor) |
+| 189 | 2026-12-18 | LLD | **The seven callerless interface methods throw, naming the replacement** | There is no endpoint behind any of them, so any implementation would be invented — and a silent empty array is the shape of bug diagnosed as "this facility has no learners" | Return empty arrays (quietly wrong); implement them against new endpoints (building for no caller); remove them now (that is B7.5, and it touches the mock too) |
+| 190 | 2026-12-18 | HLD | **Keep the mock as the default backend; `NEXT_PUBLIC_DATA_SOURCE=api` opts in** | B7.6's success test on staging has not run, and until it has, the build the client previews should be the one known to work. Flipping the default belongs with the test that justifies it | Switch to the API now (the preview breaks if anything is wrong); delete the mock (loses the offline demo, the seeded accounts and BD12's shared contract suite) |
 
 ---
 
@@ -2403,6 +2572,11 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **An adapter only pays off if the interface was written in the consumer's language.** Swapping the entire backend changed no page — but that worked because `DataService` was defined in terms of what screens need (a composed training row) rather than what a database holds. An interface shaped like tables would have pushed the joining into the components, and then every component would have had to change |
+| 2026-12-18 | **When a new implementation needs a state the interface cannot express, look at whether the consumers already model it.** `getSession()` needed "not yet known"; `useSession()` had been typed `Session \| null \| undefined` since F0 for server rendering, and `AuthGate` already drew a spinner for it. The fix was one line in the interface instead of a change to every screen |
+| 2026-12-18 | **Optimistic local state is only safe when the local copy is the source of truth.** Clearing the session cache on a failed sign-out looked considerate and was a lie: the httpOnly cookie was still valid, so the next page load signed the user straight back in. Where the server holds the truth, "assume it worked" produces a state the next request contradicts |
+| 2026-12-18 | **A callback that both listens and triggers is a loop waiting for an unconditional notification.** `AuthGate` calls `refreshSession` from inside `subscribe`, so "notify on every refresh" would never stop. The mock guarded it the same way, which was the clue that the comparison was part of the interface's contract rather than one implementation's detail |
+| 2026-12-18 | **A contract test over the source can prove the paths and never the payloads.** Matching every request against the route directory caught a wrong path and a wrong verb, but only a browser against real Postgres could show that an endpoint answers `{ item }` rather than `{ items }`. Knowing which class of bug each check can and cannot catch is the point of running both |
 | 2026-12-18 | **"Blocked on a decision" can quietly mean two things.** B6.1 was waiting on the client's provider choice *and* on nobody having written any provider code — and only the first was ever the client's. Separating them was most of the work: build both, let an environment variable choose, and the remaining blocker is exactly what it claims to be. Worth doing only when both options are cheap and the seam exists; otherwise escalate the decision instead |
 | 2026-12-18 | **Free verification exists more often than you look for it.** Postmark publishes a test token that validates a request and delivers nothing; Resend's error envelope comes back from an invalid key, which needs no account. Two requests turned "the field names match the docs" into "the service accepted these field names" — and caught that Resend's own error reference never shows its envelope at all |
 | 2026-12-18 | **A type checker cannot tell `TextBody` from `Text_Body`.** Both are strings. Assertions about an external API's field names are worthless until you break the code and watch them go red — two mutations, exactly two failures |

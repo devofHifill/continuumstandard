@@ -37,8 +37,16 @@ export interface DataService {
   // ── Auth ────────────────────────────────────────────────
   login(email: string, password: string): Promise<Session>;
   logout(): Promise<void>;
-  /** Current session, or null when signed out. Synchronous so the UI can read it on render. */
-  getSession(): Session | null;
+  /**
+   * Current session, or null when signed out. Synchronous so the UI can read it on render.
+   *
+   * `undefined` means **not yet known** — the API implementation has to fetch the session
+   * behind its httpOnly cookie, and until that first request lands it cannot honestly answer
+   * either way (B7.2). Treating it as `null` would redirect every signed-in user to /login on a
+   * hard refresh. `useSession()` has always been typed for all three states and `AuthGate`
+   * shows a spinner for this one, so no screen needed changing. The mock never returns it.
+   */
+  getSession(): Session | null | undefined;
   /**
    * Re-check the session with "the server": signs out and throws UNAUTHENTICATED if the
    * account was deactivated or the facility switched off since login (F2.7).

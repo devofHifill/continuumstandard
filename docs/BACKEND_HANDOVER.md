@@ -49,6 +49,19 @@ The session arrives in an httpOnly cookie, so the browser sends it automatically
 never reads or stores a token. Requests must therefore be made with credentials included, and
 every non-GET must come from the app's own origin (CSRF, B2.8).
 
+**The client that does all this now exists** (`web/src/lib/data/api/`, B7.1). It sends
+`credentials: "same-origin"`, translates the error envelope into the five `ServiceError` codes,
+and implements the whole `DataService` interface — so this section is no longer only a
+specification: both sides of it have been exercised together in a browser against real Postgres.
+Two consequences worth knowing if you change the contract:
+
+- **A new endpoint needs no client change beyond one method**, but `lib/data/api/routes.test.ts`
+  will fail if a path or verb stops matching the route files. That is deliberate — it is the only
+  check that catches a renamed route before somebody clicks the button.
+- **The success envelope's single key is load-bearing.** Each method unwraps the key its endpoint
+  returns (`{ items }`, `{ item }`, `{ summary }`, `{ facility }`, …). Renaming one is a breaking
+  change that no type checker will catch, because both sides are `unknown` at the wire.
+
 **Built and verified: auth (B2), accounts & facilities (B3) and the whole training and learning API (B4) — content and publishing, assignments, the scenario player, progress, the knowledge check, the learner views, and the facility and platform reports** — marked ✅ below, each
 exercised over HTTP against real Postgres as every role. The rest of this document is still the
 specification.
