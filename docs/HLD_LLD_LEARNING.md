@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) and the platform view (B4.8, §5.24). **B4 is complete** — next is video delivery (B5), the **video provider** (B5), the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24) and signed video playback (B5.3, §5.25). **B4 is complete, and B5 is part-built**: the **video provider** box is real for playback, and still needs a Mux account for upload. Not real: the **email service** (B6) and **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, and the platform view (B4.8): see §5.24. B4 is complete; video delivery (B5) is next.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, and signed video playback (B5.3): see §5.25. B4 is complete; B5 is 1/6, the rest waiting on a Mux account.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1373,6 +1373,137 @@ This is the mirror of B4.1's mistake, where a check that set no identity at all 
 policy that worked. **Both directions of that error produce a confident, wrong answer** — so a
 policy check is only worth running when it first proves it is being run as somebody.
 
+### 5.25 A URL that expires (B5.3) 🛠 Built
+
+The client's scenario videos are the product. Until now a video was simply a URL stored in a
+column, and anybody who copied that URL could watch — which is fine for a public test stream and
+wrong for training material a facility paid for.
+
+**The mechanism.** Mux can store a video with a *signed* playback policy. Then there is no usable
+URL at all: there is a **playback id**, and a URL only plays while it carries a short-lived JWT
+signed with a private key. So "only assigned learners may watch" stops being a rule our
+application enforces and becomes something Mux's edge enforces on our behalf, anywhere in the
+world, for people who never touch our server.
+
+```
+learner opens a module
+  → our API checks the assignment (as it already did)
+  → signs a token:  sub = playback id, aud = "v", exp = now + duration + slack, kid = key id
+  → returns  https://stream.mux.com/{playbackId}.m3u8?token={JWT}
+  → the player loads it like any other HLS URL
+  → Mux verifies the signature on EVERY segment request
+```
+
+#### The thing worth remembering: read the implementation, not the prose
+
+Mux puts the signing key id (`kid`) **in the claims**. RFC 7515 defines `kid` as a *header*
+parameter, and the `jsonwebtoken` library's `keyid` option puts it in the header. So the obvious
+implementation — the one a competent engineer writes from memory — produces a token that
+typechecks, passes every local test, and is rejected by Mux.
+
+Documentation snippets disagreed, so the answer came from Mux's own SDK:
+
+```js
+// muxinc/mux-node-sdk — src/lib/jwt.ts
+const header = { alg: options.algorithm || 'RS256', typ: 'JWT' };
+const claims = { ...payload, ...(options.keyid ? { kid: options.keyid } : {}) };
+```
+
+**The lesson generalises past Mux.** When you integrate with a service you cannot test against,
+the risky details are the ones where a wrong answer still *runs*. Those are worth reading the
+source for, and worth pinning with a test — there is one here asserting the header contains no
+`kid`, so a future tidy-up cannot helpfully "fix" it back to the standard.
+
+#### Why the JWT is hand-rolled, and when that stops being acceptable
+
+There is no JWT library in this project; the token is 40 lines of `node:crypto`. Normally that is
+a bad idea. It is defensible here for one specific reason: **we only ever sign.**
+
+Every notorious JWT vulnerability lives in *verification* — `alg: none`, algorithm confusion
+(handing an RSA public key to an HMAC verifier), key confusion. A signer performs none of those
+steps. What is left is two base64url strings and an RSA signature.
+
+The file says this, and says the converse: if a `verify` ever appears here, the reasoning
+collapses and a library should replace it. **That note is the real deliverable** — a decision
+whose justification is not written down becomes a precedent for the thing it never justified.
+
+#### How long should a token last?
+
+The tempting answer is "as short as possible", and Mux's examples use fifteen minutes. That is
+wrong here, and the reason is worth internalising:
+
+> Mux checks the token on **every HLS segment request**, for as long as someone is watching.
+
+A ten-minute scenario, paused while a nurse takes a call, is still requesting segments twenty
+minutes later. An expiry inside the running time does not look like an expired token — it looks
+like a video that breaks halfway through. So the floor is the video's own duration, and the
+answer is duration + slack (two hours by default, configurable).
+
+It stays in *hours* rather than days because a signed URL **is a bearer token**: while it lasts,
+whoever holds it can watch. Every page load mints a fresh one, so a longer life buys nothing.
+
+| | Short expiry (15 min) | Duration + slack (ours) | Days |
+|---|---|---|---|
+| Learner pauses for lunch | breaks mid-video | works | works |
+| A shared link | dies quickly | dies the same day | useful to strangers |
+| Refresh needed? | yes, mid-playback | no | no |
+
+#### What the database refuses
+
+`source_url` had to become nullable — a Mux asset has no URL. But *nullable alone* allows a row
+with neither a URL nor a playback id: the editor would save it happily and a learner would meet a
+blank player, with nothing in the logs.
+
+```sql
+CHECK (source_url IS NOT NULL OR mux_playback_id IS NOT NULL)
+```
+
+This is the same move as the unique index in B4.4 and the composite foreign key in B1: **a rule
+nobody has to remember**. The schema also checks it, for the friendly message; the constraint is
+the guarantee.
+
+#### The honest consequence: the repository stopped finishing the job
+
+`ScenarioVideo.sourceUrl` is one string, and a stored video now has two possible addresses.
+Resolving them needs a private key, an expiry and a decision about the viewer — none of which
+belong in a repository. So the repository hands back `StoredVideo`, with both addresses and
+neither chosen, and `media/playable.ts` finishes it.
+
+This felt like a step backwards — a layer that used to return the domain type now returns
+something unfinished. It is the opposite: **the type now tells the truth about what that layer
+knows.** The type checker then named all three places that had to resolve it, which is exactly
+the list a careful reader would have had to assemble by hand.
+
+And the frontend learned nothing. `ScenarioVideo` is unchanged, so no component and no contract
+test mentions Mux — the vendor stops at one file.
+
+#### A missing key is loud
+
+A Mux-backed video on a server with no signing key raises an error naming the configuration. The
+tempting alternative — fall back to "no Mux", return what we have — would have produced a
+spinner, and sent somebody through the player, the network tab and Mux's dashboard looking for a
+problem that is one absent environment variable. A half-configured pair (an id with no key) is
+refused outright for the same reason.
+
+**The general rule: a configuration mistake should fail where it is made, not where it is felt.**
+
+#### What is proved, and what is not
+
+Honest accounting, since this talks to a service no account exists for yet:
+
+| Claim | How it is known |
+|---|---|
+| The signature is a valid RS256 signature | Verified against the public key, in a unit test and again over HTTP |
+| Every claim is where Mux's SDK puts it | Read from that SDK's source; pinned by a test |
+| The expiry outlives the video | Asserted from the issued token's own claims |
+| The *configured* margin is the one used | Asserted against a value deliberately unequal to the default — which is how the setting was caught being ignored |
+| Only assigned learners get one | 35 HTTP checks as six callers, twice over a reseed |
+| A row with nothing to play cannot exist | Tried it; the constraint refused |
+| **Mux accepts the token** | **Not known.** Needs an account. |
+
+That last row is the point of writing the table. The work is complete and the risk is real, and a
+test that mocked Mux's edge would only ever have agreed with me.
+
 ---
 
 ## 6. Trade-offs we made (and the alternatives)
@@ -1666,6 +1797,12 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 154 | 2026-12-17 | HLD | "Is this assignment complete?" has **one** SQL definition (`server/db/completion.ts`), shared by the facility rows and the platform summary | It was written twice — B3 read the stored status column, B4.7 derives it — and the two agree until a module's questions change, at which point two dashboards disagree with no query being wrong. Counts must exist in SQL (a number should not cost every row), so the goal is one SQL copy rather than none | Derive everywhere in TypeScript (fetches every assignment to produce one number); keep the stored column authoritative and backfill it on every content change (a migration-shaped job triggered by an edit, and still wrong between the two writes) |
 | 155 | 2026-12-17 | LLD | The activity filter's types come from `activityTypeEnum.enumValues`, not a hand-written list | The hand-written version invented three types that do not exist and typechecked perfectly, because a plausible list of literals looks exactly like a correct one. Deriving from the database's enum also guarantees a filter value is a legal column value, and means a new event type cannot leave the filter behind | Retype the union in Zod (what was tried — silently wrong); accept any string and filter loosely (an unknown type returns an empty feed that looks like a quiet platform) |
 | 156 | 2026-12-17 | LLD | Leads are restricted by **both** an endpoint role check and the RLS policy, and the policy is verified as `continuum_app` rather than the owning role | Personal data with no facility to scope it to deserves the second lock. Checking the policy as the table's owner is worthless, since the owner is exempt (ENABLE, not FORCE) — it sees every row and looks like a failure, the mirror of a check that sets no identity and looks like a success | Role check only (one deleted line exposes the table); policy only (an empty list instead of a clear 403) |
+| 157 | 2026-12-17 | LLD | The Mux JWT is built on `node:crypto` rather than adding a JWT library | We only ever **sign**; every classic JWT trap (`alg: none`, algorithm confusion, key confusion) is a *verification* flaw, and Mux verifies. The file records that a `verify` arriving here invalidates the reasoning | `jose` or `jsonwebtoken` (a dependency for ~40 lines); Mux's own SDK (a client for one function) |
+| 158 | 2026-12-17 | LLD | `kid` goes in the **claims**, confirmed by reading Mux's SDK source — and pinned by a test asserting the header has none | RFC 7515 and `jsonwebtoken` both put `kid` in the *header*, so the obvious implementation typechecks, passes every local test, and fails only against Mux's edge — unreachable from here. Docs snippets disagreed; the source did not | Trusting the documentation; putting it in both places "to be safe" (changes the signed bytes) |
+| 159 | 2026-12-17 | HLD | A playback token lasts the **video's duration plus slack** (2h default), not a flat 15 minutes | Mux checks the token on every HLS segment request, so an expiry inside the running time cuts a learner off mid-scenario and looks like a broken video. Hours, not days, because a signed URL is a bearer token; every page load mints a fresh one | Flat short expiry with a refresh endpoint (more moving parts, breaks on a pause); long-lived URLs (shareable) |
+| 160 | 2026-12-17 | LLD | `source_url` became nullable **with** a check constraint requiring a URL or a playback id | Dropping NOT NULL alone permits a row that nothing can play: saved happily by the editor, met as a blank player by a learner. Same move as B4.4's unique index — a rule nobody has to remember | Application-only validation; a `video_kind` discriminator column (more schema for the same guarantee) |
+| 161 | 2026-12-17 | LLD | Repositories return `StoredVideo` (both addresses, neither chosen); a service resolves it into `ScenarioVideo` | Composing a playable URL needs a private key, an expiry and a decision about the viewer — none of which belong in a repository. The type checker then named all three call sites, and the frontend learned nothing: the vendor stops at one file | `toVideo` signing directly (a key in the data layer); a `muxPlaybackId` field on the client type (Mux's name in every component and contract test) |
+| 162 | 2026-12-17 | LLD | The playback margin is read from `MUX_PLAYBACK_SLACK_SEC`; the constant in `mux.ts` is a fallback, and the local value is deliberately unequal to it | The setting was validated, documented and printed by `check:env` while nothing read it — and the HTTP check asserting the lifetime passed anyway, because the configured value happened to equal the default. Equal numbers on both sides of an assertion prove nothing and look identical to a passing test | Leaving the constant as the only source (a setting that lies); asserting the lifetime loosely (`> duration`), which the bug would also have satisfied |
 
 ---
 
@@ -1673,6 +1810,13 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-17 | **A test whose expected value comes from the same place as the code is a tautology — and it reads exactly like a passing test.** `MUX_PLAYBACK_SLACK_SEC` was parsed, range-checked, documented and printed, and nothing read it; the HTTP check on the token's lifetime passed because the configured value happened to equal the hard-coded default. No failure could have found this. What found it was rereading the assertion and asking *what would break if the code were wrong* — and the answer was nothing. Where a test compares against a configured value, configure something that cannot coincide with the default |
+| 2026-12-17 | **When you integrate with a service you cannot test against, read its implementation, not its prose.** Mux puts the JWT's `kid` in the claims, where the RFC and every JWT library put it in the header — so the obvious code typechecks, passes every local test, and fails only at Mux's edge. Documentation snippets disagreed; the SDK's source settled it in one read. The details worth that effort are the ones where **a wrong answer still runs**, because nothing local will ever tell you. Pin them with a test that states the surprise, or someone will helpfully correct it back to the standard |
+| 2026-12-17 | **"Use a library" is advice with a reason attached — check whether the reason applies.** Hand-rolling a JWT is usually reckless, because JWT's famous vulnerabilities are real. They are all *verification* flaws. A signer never performs those steps, so the rule's justification is absent and 40 lines of `node:crypto` beat a dependency. What makes this a defensible decision rather than a lucky one is writing down the condition it rests on: if a `verify` ever lands in that file, the reasoning collapses |
+| 2026-12-17 | **An expiry is a product decision, not a security slider.** "As short as possible" is the instinct, and it would have cut learners off mid-scenario — Mux re-checks the token on every segment request, and a paused video keeps requesting. A broken video is what the user would have reported, not an expired token. The right floor came from asking how people actually watch, and the right ceiling from naming what the URL is: a bearer token |
+| 2026-12-17 | **A type that admits it is unfinished is better than one that lies.** When a video's address became conditional, the repository could no longer return the domain type — resolving it needs a key and a policy. Returning `StoredVideo`, with both addresses and neither chosen, felt like a regression; it was the opposite, and the type checker then listed every place that had to decide. The alternative, `sourceUrl ?? ""`, would have compiled and shipped a blank player |
+| 2026-12-17 | **A configuration mistake should fail where it is made, not where it is felt.** A Mux video on a server with no signing key could have fallen back to "no Mux" and returned something unplayable. That spinner would have sent somebody through the player, the network tab and Mux's dashboard, hunting for one absent environment variable. Naming it in the error costs one `if` |
+| 2026-12-17 | **State what you did not prove.** This feature talks to a service no account exists for yet, so the signature, the claims and the authorisation are all verified — and *Mux accepting the token* is not. Writing that row in the table is more useful than a mock of Mux's edge, which could only ever have agreed with me |
 | 2026-12-17 | **A rule expressed twice is a rule that is true at most once.** "Completed" was defined in SQL by B3 and in TypeScript by B4.7. Neither was wrong; they simply agreed on every row anybody had looked at. The copy does not announce itself — it looks like an ordinary `WHERE` clause, and the disagreement surfaces only once real content changes, in front of a client, as two screens that contradict each other with no bug to find in either. **When adding a number to a dashboard, go and read how the number below it is counted.** |
 | 2026-12-17 | **A test for a consistency fix must manufacture the inconsistency.** "Both dashboards agree" is true on a fresh seed whatever the code does, so asserting it proves nothing. The check has to build the state where the old code would have been wrong — here, emptying a knowledge check so the stored status falls behind the derived one — and only then compare. The same applies to any fix for something that happens rarely: if the test passes against the broken version, it is not a test of the fix. |
 | 2026-12-17 | **A role check belongs at the endpoint whether or not today's data would leak.** `getLearnerReport` shipped its first run with no admin check: a learner could read their own record through an administrator's endpoint. Nothing leaked — the record was theirs — so it would have been easy to argue it did not matter. It matters because the reasoning "this is safe" was about *the data the endpoint happens to return today*, and that changes. The guard encodes who the endpoint is **for**, which is a stabler fact than what it currently contains. |

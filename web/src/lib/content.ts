@@ -99,7 +99,11 @@ export function isSafeMediaUrl(url: string) {
   if (u.startsWith("/") && !u.startsWith("//")) return true;
   try {
     const parsed = new URL(u);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    // https only. Every message that quotes this rule says "https://", and an http:// video on
+    // an https:// page is blocked by the browser as mixed content anyway — so accepting one
+    // stored a value that could never play while telling the author it was fine. Found while
+    // testing B5.3; a root-relative path is still allowed above, since it inherits the page's.
+    return parsed.protocol === "https:";
   } catch {
     return false;
   }

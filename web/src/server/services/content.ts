@@ -17,6 +17,7 @@ import { ID_PREFIXES, newId } from "../db/ids";
 import { requireSuperAdmin } from "../http/guards";
 import * as activity from "../repositories/activity";
 import * as content from "../repositories/content";
+import { toPlayableVideo } from "../media/playable";
 import type { ModuleDetails } from "../repositories/content";
 
 /**
@@ -59,16 +60,26 @@ async function buildBundle(tx: Tx, id: string): Promise<ModuleEditBundle> {
     content.answeredIds(tx, id),
   ]);
 
+  // The editor's own preview (B5.3's second half). An author has to be able to watch the
+  // scenario they are placing decision points on, so the bundle carries a signed URL of its
+  // own — a Super Admin is not an assigned learner and never will be.
+  //
+  // Resolving it here also keeps the publish rules untouched: `publishProblems` asks whether
+  // the video has a `sourceUrl`, and a video that resolved to a playable URL has one by
+  // definition, whichever of the two routes it came by. A shared, client-facing rule did not
+  // need rewriting just because the storage changed.
+  const playable = video ? toPlayableVideo(video) : undefined;
+
   return {
     module: mod,
-    video,
+    video: playable,
     checkpoints,
     assessment,
     assignedCount,
     answeredCheckpointIds: answered.checkpointIds,
     answeredOptionIds: answered.optionIds,
     answeredQuestionIds: answered.questionIds,
-    publishProblems: publishProblems({ module: mod, video, checkpoints, assessment }),
+    publishProblems: publishProblems({ module: mod, video: playable, checkpoints, assessment }),
   };
 }
 
@@ -164,13 +175,28 @@ export async function saveModuleVideo(ctx: RequestContext, id: string, input: Vi
   requireSuperAdmin(ctx);
   return withRequestContext(ctx, async (tx) => {
     const mod = await loadModule(tx, id);
-    const sourceUrl = input.sourceUrl.trim();
+    // Either route may be given; the schema has already refused neither.
+    const sourceUrl = input.sourceUrl?.trim() || null;
+    const muxPlaybackId = input.muxPlaybackId?.trim() || null;
+    const muxAssetId = input.muxAssetId?.trim() || null;
     const posterUrl = input.posterUrl?.trim() || null;
     const captionsUrl = input.captionsUrl?.trim() || null;
     const durationSec = Math.round(Number(input.durationSec));
 
     const problems: string[] = [];
-    if (!isSafeMediaUrl(sourceUrl)) problems.push("Video link must be an https:// URL (HLS .m3u8 or MP4).");
+    // Only a URL we were given can be checked for safety. A Mux playback id is not a URL — the
+    // server builds that itself, so there is nothing an author could point at the wrong host.
+    if (sourceUrl && !isSafeMediaUrl(sourceUrl)) {
+      problems.push("Video link must be an https:// URL (HLS .m3u8 or MP4).");
+    }
+    // Both at once is not an error to argue about, but it is ambiguous, and the reader of this
+    // row should not have to guess which one wins. Mux wins; say so rather than silently pick.
+    if (sourceUrl && muxPlaybackId) {
+      problems.push("This video has both a link and a Mux id — keep one, so it is clear which plays.");
+    }
+    if (muxAssetId && !muxPlaybackId) {
+      problems.push("A Mux asset id needs its playback id too, or nothing can be played.");
+    }
     if (posterUrl && !isSafeMediaUrl(posterUrl)) problems.push("Poster image must be an https:// link or a site path.");
     if (captionsUrl && !isSafeMediaUrl(captionsUrl)) problems.push("Captions file must be an https:// link or a site path.");
     if (!(durationSec > 0)) problems.push("Load the video preview so its length is known.");
@@ -188,6 +214,8 @@ export async function saveModuleVideo(ctx: RequestContext, id: string, input: Vi
 
     const video = await content.upsertVideo(tx, id, existing?.id ?? newId(ID_PREFIXES.video), {
       sourceUrl,
+      muxAssetId,
+      muxPlaybackId,
       posterUrl,
       captionsUrl,
       durationSec,
@@ -198,7 +226,8 @@ export async function saveModuleVideo(ctx: RequestContext, id: string, input: Vi
       facilityId: null,
       message: `${await activity.actorName(tx, ctx.userId)} updated the video for "${mod.title}"`,
     });
-    return video;
+    // Hand back what the editor can actually play, as the edit bundle does.
+    return toPlayableVideo(video);
   });
 }
 

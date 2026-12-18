@@ -146,12 +146,20 @@ export async function saveModuleVideo(id: ID, input: VideoInput) {
   simulateNetwork();
   const db = getDb();
   const mod = getModule(db, id);
-  const sourceUrl = input.sourceUrl.trim();
+  // `sourceUrl` became optional in B5.3, when a video could instead be a Mux playback id the
+  // server signs for. The mock has no server and no signing key, so it keeps asking for a
+  // playable file and says plainly that it cannot stand in for Mux — rather than accepting a
+  // playback id and storing a URL that would never play.
+  const sourceUrl = input.sourceUrl?.trim() ?? "";
   const posterUrl = input.posterUrl?.trim() || undefined;
   const captionsUrl = input.captionsUrl?.trim() || undefined;
   const durationSec = Math.round(Number(input.durationSec) * 10) / 10;
   const problems: string[] = [];
-  if (!isSafeMediaUrl(sourceUrl)) problems.push("Video link must be an https:// URL (HLS .m3u8 or MP4).");
+  if (input.muxPlaybackId && !sourceUrl) {
+    problems.push("The demo data can't play a Mux video — paste a direct https:// link instead.");
+  } else if (!isSafeMediaUrl(sourceUrl)) {
+    problems.push("Video link must be an https:// URL (HLS .m3u8 or MP4).");
+  }
   if (posterUrl && !isSafeMediaUrl(posterUrl)) problems.push("Poster image must be an https:// link or a site path.");
   if (captionsUrl && !isSafeMediaUrl(captionsUrl)) problems.push("Captions file must be an https:// link or a site path.");
   if (!(durationSec > 0)) problems.push("Load the video preview so its length is known.");

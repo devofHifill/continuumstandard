@@ -17,7 +17,7 @@ Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
 | Track | Status |
 |---|---|
 | Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
-| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 5/8, **B5 next** — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 5/8, **B5 at 1/6** — signed playback is built; the rest of B5 waits on a Mux account and the BD8 storage choice — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
 
 Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
 
@@ -65,6 +65,8 @@ Also listed as excluded in our plans: **self-service signup** (Phase 1 accounts 
 | Q6 | Video behaviour on replay, seeking, repeat checkpoint visits and network loss | Scope §6 ("define during discovery/QA") | 💬 |
 | Q8 | **A failed attempt tells the learner which questions were wrong, without revealing the answers.** With the default of unlimited retries (Q1) that reduces passing to elimination: answer anything, see which items were marked wrong, flip those, resubmit. The per-question `correct` flag is part of the frontend's results screen, so withholding it is a product decision, not a fix. Options: keep it (fastest feedback, weakest integrity), withhold it until the attempts run out, or set a retry limit per module | `AssessmentResult.review[].correct`, BACKEND_PLAN B4.6, ties to Q1 | 💬 Found 2026-12-17 |
 | Q7 | **May a module have no knowledge check?** Two shared rules disagree: `publishProblems` refuses to publish a module without at least one question, while `deriveStatus` has a branch completing a module "without a knowledge check" on the video alone. Both are honoured as written, so the only way to reach that branch is to publish *with* questions and remove them afterwards — which B4.5 does handle, and which leaves an ACTIVE module that breaks its own publish rules. Either publishing should allow no questions, or `saveAssessment` should refuse to empty a published module's check | `lib/content.ts` §91, `lib/learning.ts` `deriveStatus`, BACKEND_PLAN B4.5 | 💬 Found 2026-12-17 |
+| Q9 | **Mux account: whose, and on which plan?** B5.3 is built and proved against a locally generated key, but B5.1, B5.2 and B5.4 cannot start without a Mux account, its API credentials, and a **URL signing key** (an id plus a base64 private key, which Mux shows only once). Signing keys are separate from API tokens. | BACKEND_PLAN B5.1, BD7 | ❓ Needed to continue B5 |
+| Q10 | **BD8: hosted S3 or MinIO on the VPS?** Thumbnails (B5.5) and, if not served as a Mux text track, captions (B5.4) need object storage. BD6 moved hosting to the VPS, which makes self-hosted MinIO plausible — one less bill and no egress, against one more thing to back up (and B9.2 already owes a rehearsed restore). | BACKEND_PLAN BD8, B5.4–B5.5 | ❓ Decide to finish B5 |
 
 ---
 
@@ -78,4 +80,5 @@ _None yet._ When the client approves a deferred item, add it here with the date 
 
 | Date | Change |
 |---|---|
+| 2026-12-17 | **Q9 and Q10 added, both blocking the rest of B5.** B5.3 (signed playback) is built and verified against a locally generated key, which is as far as it can go without an account: Q9 asks for a Mux account with API credentials and a **URL signing key** — an id plus a base64 private key that Mux shows only once, and which is not the same thing as an API token. Q10 asks BD8's open half, hosted S3 against MinIO on the VPS, now that BD6 has moved hosting there: one less bill and no egress, against one more thing to back up on a box that already owes a rehearsed restore (B9.2). B5.1, B5.2 and B5.4 wait on Q9; B5.5 waits on Q10 |
 | 2026-12-03 | Roadmap created from scope §2.2/§3/§4 and the Phase 1 plans |

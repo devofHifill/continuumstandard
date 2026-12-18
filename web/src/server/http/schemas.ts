@@ -150,13 +150,31 @@ export const moduleDetailsSchema = z.object({
   estimatedMinutes: z.coerce.number().finite(),
 });
 
-export const videoSchema = z.object({
-  sourceUrl: z.string().trim().min(1, "Add the scenario video.").max(2000),
-  // The browser reports duration as a float; the column is an integer.
-  durationSec: z.coerce.number().min(0, "Load the video preview so its length is known.").max(86_400),
-  posterUrl: optionalText(2000),
-  captionsUrl: optionalText(2000),
-});
+/**
+ * A module's video (B4.1, extended in B5.3).
+ *
+ * `sourceUrl` stopped being required when Mux arrived: an asset held by Mux has no URL, only a
+ * playback id the server signs for. The "one or the other" rule is checked here *and* by the
+ * `scenario_videos_playable` check constraint — the schema for the message, the constraint for
+ * the guarantee, as elsewhere.
+ *
+ * The wording stays the author's: somebody who submits neither is told to add the video, not
+ * that a field is missing.
+ */
+export const videoSchema = z
+  .object({
+    sourceUrl: optionalText(2000),
+    muxPlaybackId: optionalText(200),
+    muxAssetId: optionalText(200),
+    // The browser reports duration as a float; the column is an integer.
+    durationSec: z.coerce.number().min(0, "Load the video preview so its length is known.").max(86_400),
+    posterUrl: optionalText(2000),
+    captionsUrl: optionalText(2000),
+  })
+  .refine((v) => Boolean(v.sourceUrl || v.muxPlaybackId), {
+    message: "Add the scenario video.",
+    path: ["sourceUrl"],
+  });
 
 const checkpointOptionSchema = z.object({
   id: draftId,

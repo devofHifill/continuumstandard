@@ -6,6 +6,7 @@ import { withRequestContext, type RequestContext } from "../db/context";
 import { ID_PREFIXES, newId } from "../db/ids";
 import * as content from "../repositories/content";
 import * as learning from "../repositories/learning";
+import { toPlayableVideo } from "../media/playable";
 import { hasAssignment } from "./assignments";
 
 /**
@@ -78,7 +79,8 @@ export async function getPlayback(ctx: RequestContext, moduleId: string): Promis
 
     return {
       module: trainingModule,
-      video,
+      // The learner's own copy: signed now, for this sitting (B5.3).
+    video: toPlayableVideo(video),
       checkpoints,
       responses,
       progress: progress ?? notStarted(ctx.userId, moduleId),

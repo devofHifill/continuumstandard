@@ -358,7 +358,16 @@ export interface ModuleDetailsInput {
 }
 
 export interface VideoInput {
-  sourceUrl: string;
+  /** A file we were given: HLS (.m3u8) or MP4. Optional since B5.3 — see `muxPlaybackId`. */
+  sourceUrl?: string;
+  /**
+   * A Mux asset's playback id (BD7). Either this or `sourceUrl` must be present: a video needs
+   * to be playable by one route or the other, and the server signs a short-lived URL for this
+   * one at read time.
+   */
+  muxPlaybackId?: string;
+  /** Mux's id for the asset itself, kept so the asset can be read or deleted later. */
+  muxAssetId?: string;
   durationSec: number;
   posterUrl?: string;
   captionsUrl?: string;
