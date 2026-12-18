@@ -1818,6 +1818,94 @@ scheduler here would be the wrong place.
 tell which problems were found and which were fixed. Recording "found, not fixed, here is what it
 would take" is a finished deliverable, not an unfinished one.
 
+#### Closing it: what the fix was actually worth
+
+The gap was fixed the same day, in `0006_rate_limit_rls`, and the fix is a good example of
+**naming the size of what you did** rather than letting a commit imply more.
+
+It adds **no isolation whatsoever**. The table has no `facility_id` and no `user_id` — the bucket
+is a hash — so there is nothing to scope a policy *by*, and the limiter runs before anyone has an
+identity, which is its whole job on the sign-in path. A fail-closed policy would fail closed on
+every sign-in. So the policies are `true`:
+
+```sql
+CREATE POLICY "rate_limit_attempts_select" ON "rate_limit_attempts" FOR SELECT USING (true);
+```
+
+A permissive policy protects no row from anyone who can already reach the table. What it does
+buy is smaller and real: the invariant *"every table has RLS"* becomes true and therefore
+checkable, a future scoping column would land on a table whose policies are already visible, and
+`UPDATE` becomes impossible — the limiter only inserts, counts and deletes, because an attempt is
+a fact at a point in time.
+
+#### The root cause is more useful than the fix
+
+Why did a table escape in the first place? `0001` contains this convenience:
+
+```sql
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ... ON TABLES TO continuum_app;
+```
+
+Every table created afterwards is granted to the app role automatically. **Postgres has no
+equivalent for row-level security** — there is no "default enable RLS". So new tables inherit
+*access* by default and *protection* never.
+
+The convenience that made new tables work without thinking is precisely what let one arrive
+unprotected. That shape recurs: **a default that grants is safe to forget; a default that
+protects does not exist, so it must be remembered.** The remedy is not to remove the
+convenience, it is to make the thing you must remember *fail loudly when forgotten* — which is
+what the test does.
+
+#### Two locks that are not equivalent
+
+The migration revokes the `UPDATE` grant as well as omitting the policy, which looks redundant.
+It is not, and granting `UPDATE` back to check is what showed why:
+
+```
+grant revoked   ->  ERROR:  permission denied for table rate_limit_attempts
+grant restored  ->  UPDATE 0
+```
+
+RLS with no permissive `UPDATE` policy **does not raise**. The rows are invisible to the
+statement, so it affects none and reports success. **A silent no-op is a weaker refusal than an
+error**, because code that expected to change something carries on believing it did. The grant is
+the loud lock, the policy the quiet one, and keeping both is what makes a mistake here noisy.
+
+This is the same lesson as §5.26's "never fail silently", arriving from the database side.
+
+#### A guard that can't fail is not a guard
+
+```bash
+mv drizzle/0006_rate_limit_rls.sql /tmp/ && npm test -- --run src/server/db/rls.test.ts
+# × enable row-level security on rate_limit_attempts
+# × write at least one policy for rate_limit_attempts
+# × has the app role's UPDATE grant revoked
+# Tests  3 failed | 38 passed
+```
+
+Exactly three, and only those. Worth doing on any test written to catch a specific mistake:
+**delete the fix and watch it go red**, or you have only proven it passes. The test also asserts
+`created.length >= 19` — a guard on the guard, since if the `CREATE TABLE` regex ever stopped
+matching, every other assertion would pass vacuously over an empty list.
+
+#### And a migration tool that lied
+
+`npm run db:migrate` printed *"migrations applied successfully"* and applied **nothing**. The
+table still had no RLS.
+
+Drizzle orders migrations by the `when` field in `drizzle/meta/_journal.json`, **not by
+filename** — and this project's journal is already out of sequence, because `0005` carries an
+earlier `when` than `0003` and `0004`. A new entry at `previous + 1` therefore landed *in the
+past*, behind migrations already applied, and was skipped without a word.
+
+> Any future migration here needs a `when` greater than **every** existing entry, not the last
+> one in the file.
+
+The general version: **"success" from a tool means the tool did what it decided to do, not what
+you wanted.** The only check that counted was reading `relrowsecurity` back out of the database.
+
+---
+
 #### Honest about hashing, too
 
 `rate_limit_attempts.bucket` is `sha256(action + ":" + email_or_ip)`. That is genuinely better
@@ -2141,6 +2229,8 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 172 | 2026-12-18 | HLD | The retention note records the cleanup job and the RLS gap rather than building either | Retention periods are the client's decision and the scope item asked for a note; B9.2 is already putting cron lines on the VPS, so a second scheduler here would be the wrong home. A note that quietly becomes a code change leaves the next person unable to tell what was found from what was fixed | Building the sweep now (guesses at periods nobody has agreed); staying silent on the gaps (the note's only value is that it is accurate) |
 | 173 | 2026-12-18 | LLD | `activity_events.message` keeps names in prose, and the consequence for erasure is written down rather than designed away | Writing the sentence once beats five joins per page load, and the feed is append-only history. But denormalisation trades a future capability for present simplicity, and here the capability is deletion — so the tension is recorded before a deletion request finds it | Storing ids and rendering at read time (normalised, slower, and a rewrite of a built feature); pruning the feed by age (still an option, and now a named one) |
 | 174 | 2026-12-18 | LLD | `rate_limit_attempts` keeps an **unsalted** hash, and the answer to that is a short retention period rather than a stronger hash | The limiter depends on the same address producing the same bucket next time, so salting would destroy the mechanism. Calling it a pseudonym rather than anonymisation is the honest description | Salting (breaks the limiter); storing the address in the clear (a log of who signed in from where); an in-process Map (BD13 — not shared across instances) |
+| 175 | 2026-12-18 | LLD | `rate_limit_attempts` gets RLS with **permissive** policies and no `UPDATE` policy, plus the `UPDATE` grant revoked | There is nothing to scope by — no facility, no user, just a hash — and the limiter runs before any identity exists, so a fail-closed policy would fail closed on every sign-in. The value is a checkable invariant and a genuine `UPDATE` refusal, not isolation; both locks are kept because RLS refuses an update silently (`UPDATE 0`) while a missing grant raises | `USING (false)` (breaks the limiter); leaving it exempt (BD5's rule then has an exception a reviewer must know); a SECURITY DEFINER wrapper (more surface for no gain) |
+| 176 | 2026-12-18 | LLD | The "every table has RLS" invariant is guarded by a test that reads the **migration SQL**, not the database | A test needing Postgres cannot run in CI, and the mistake is made when the migration is written — so this catches it on the pull request rather than after a deployment. Proven by deleting `0006` and watching exactly three assertions fail | A live check against `pg_class` (needs a database in CI); a deploy-time script (finds it too late); trusting review (this gap survived four migrations of review) |
 
 ---
 
@@ -2148,6 +2238,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **A default that grants is safe to forget; a default that protects does not exist.** `ALTER DEFAULT PRIVILEGES` gives every new table to the app role automatically, and Postgres has no equivalent for enabling RLS — so new tables inherited access by default and protection never. The remedy is not to drop the convenience but to make the thing you must remember fail loudly when forgotten |
+| 2026-12-18 | **"Applied successfully" means the tool did what it decided to do, not what you wanted.** `db:migrate` reported success and applied nothing, because Drizzle orders by the journal's `when` and this journal is already out of sequence — a new entry at `previous + 1` landed in the past and was skipped silently. Reading `relrowsecurity` back out of the database was the only check that counted |
+| 2026-12-18 | **Delete the fix and watch the test go red, or you have only proven it passes.** A guard written for a specific mistake is worth nothing until it has failed for that mistake — and it wants a guard of its own, since a regex that stops matching makes every assertion pass vacuously over an empty list |
+| 2026-12-18 | **A silent no-op is a weaker refusal than an error.** RLS refuses a forbidden `UPDATE` by matching zero rows and reporting success, while a missing grant raises. Code that expected to change something carries on believing it did, so keeping the loud lock alongside the quiet one is what makes the mistake noisy |
 | 2026-12-18 | **Dead code that looks like a feature is the hardest kind to notice.** Two cleanup functions were written carefully, with doc comments about housekeeping and liability — and nothing ever called either. Each was written when its table was built; the caller belonged to deployment, which did not exist yet. No test went red and the functions read as finished. Only asking "what is actually deleted?" and refusing to answer from the function names found it |
 | 2026-12-18 | **Denormalisation trades a future capability for present simplicity, and the capability is usually deletion.** The activity feed keeps names — and one assessment score — in prose with no foreign key back to the person. Right for an append-only feed, wrong for an erasure request, and worth recognising at the time rather than when somebody asks to be forgotten |
 | 2026-12-18 | **Illustrative examples need fact-checking too.** I put two invented people into a document whose entire value is accuracy, because examples feel exempt — they are "just illustrations". A reader cannot tell which parts of a document were checked and which were decorative, so a plausible invented detail is worse than a missing one |

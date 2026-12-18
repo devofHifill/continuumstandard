@@ -1,7 +1,8 @@
 # Data retention and personal data
 
 **Scope §13.2 — "input validation, no PHI, limited personal data". Backend task B6.6.**
-Written 2026-12-18 against the schema as built (migrations `0000_tables` through `0005_mux_playback`).
+Written 2026-12-18 against the schema as built (migrations `0000_tables` through `0006_rate_limit_rls`).
+One gap it found — the missing RLS on `rate_limit_attempts` — was fixed the same day; §5 says so.
 
 This is an **engineering inventory**, not legal advice. It records what the system actually
 stores, who can read it and what is actually deleted — so that whoever decides the retention
@@ -64,7 +65,7 @@ Personal data only. Tables holding nothing about a person (`training_modules`,
 | `training_assignments` | Who assigned what to whom | Same | **Never** |
 | `leads` | Name, work email, organization, phone, facility count, **free-text message**, source | **Super Admins only** | **Never.** A `leads_delete` policy exists, but no code path uses it |
 | `activity_events` | **Names and scores in free prose** — see §4 | Facility admins see their facility's; Super Admins see all | **Never** |
-| `rate_limit_attempts` | SHA-256 of an email address or an IP — see §5 | No endpoint exposes it, and **it is the one table with no RLS** — see §5 | Pruned **lazily** — see §5 |
+| `rate_limit_attempts` | SHA-256 of an email address or an IP — see §5 | No endpoint exposes it; RLS enabled, policies permissive — see §5 | Pruned **lazily** — see §5 |
 
 **Two structural protections that are worth more than the table above suggests.** Every row with
 a `facility_id` is behind row-level security, so one facility's administrator cannot read
@@ -122,16 +123,19 @@ should be described that way. Salting would break the design — the whole point
 address produces the same bucket on the next request — so the right answer is a short retention
 period, not a different hash.
 
-**It is also the one table in the database without row-level security.** Not by decision — by
-sequence: RLS arrived in migration `0001` and this table in `0002`, and no policy followed it.
-The app role holds full `INSERT, SELECT, UPDATE, DELETE` on it.
+**It was the one table in the database without row-level security** — fixed in migration
+`0006_rate_limit_rls`, on the same day this note first recorded it. Not by decision but by
+sequence: RLS arrived in `0001`, the table in `0002`, and nothing connected them. **All 19 tables
+now have RLS enabled**, and a test asserts it so the next one cannot repeat this.
 
-Nothing reads it through the API, and it holds no directly identifying column, so the practical
-exposure is small. But BD5's second lock is "RLS on every table, failing closed", and this is the
-single place that rule was not applied — which is worth writing down plainly rather than leaving
-for someone to find. A `USING (false)` policy would cost nothing and lose nothing: the limiter
-runs before any identity exists, so it would need the same bypass the migrations use, and that
-is a change with a migration attached rather than a note. Recorded, not fixed here.
+Being clear about what that fix is worth: the policies are **permissive** (`true`), because the
+table has no `facility_id` and no `user_id` — the bucket is a hash — so there is nothing to scope
+a policy *by*, and the limiter runs before anyone has an identity at all. It adds no isolation.
+What it adds is a checkable invariant, a table that would gain any future scoping column with
+policies already visible, and one genuine tightening: **`UPDATE` is now refused**, since the
+limiter only inserts, counts and deletes, and an attempt is a fact at a point in time. The
+`UPDATE` grant was revoked too, because RLS alone refuses an update by silently matching zero
+rows, while the missing grant raises an error — the loud lock and the quiet one, kept together.
 
 **Pruning is lazy, which is a real gap.** `recordAttempt` deletes rows older than the window
 *for the bucket it is touching*, and only then. A bucket nobody touches again keeps its rows
@@ -165,7 +169,7 @@ note, not a job**. Recorded here so the decision has somewhere to land.
 | Should a **departed learner's name** be removed from the activity feed? | Not small, because of §4. Either the feed is pruned by age, or messages are rewritten to reference ids and rendered at read time |
 | How long should **expired sessions and used tokens** be kept? | None — the functions are written. This is the one item needing no decision at all |
 | How long should **rate-limit rows** be kept? | Small: one scheduled sweep of the whole table |
-| *(Not a client question)* Should `rate_limit_attempts` get the RLS policy every other table has? | Small, but it needs a migration and a decision about how the limiter bypasses it — see §5 |
+| ~~Should `rate_limit_attempts` get the RLS policy every other table has?~~ | **Done** — migration `0006_rate_limit_rls`, 2026-12-18. See §5 for what it is and is not worth |
 
 **The two items needing no client input** are the sessions/tokens cleanup and the rate-limit
 sweep. Both are already-written or one-query jobs, and both want the same thing: somewhere for a
