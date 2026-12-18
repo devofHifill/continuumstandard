@@ -95,7 +95,7 @@ Requirements ──▶ HLD ──▶ LLD ──▶ Code ──▶ Tests
 
 ## 4. HLD of Continuum-Standard
 
-**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25) and the transactional emails (B6.2, §5.26). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
+**🛠 Partly built.** The shape below is the one that got built — no box has been redesigned since it was drawn. Real today: the **frontend** in full (F0–F7), the **PostgreSQL** box with its schema and policies (B1), and three modules of the **Backend API** box — authentication (B2, §5.17), accounts & facilities (B3, §5.18) the content editor with assignments (B4.1–B4.3, §5.19) the scenario player with progress (B4.4–B4.5, §§5.20–5.21), the knowledge check (B4.6, §5.22), the learner views and facility reports (B4.7, §5.23) the platform view (B4.8, §5.24), signed video playback (B5.3, §5.25), the transactional emails (B6.2, §5.26) and the public demo form (B6.3, §5.27). **B4 is complete; B5 and B6 are part-built**: the **video provider** box is real for playback and still needs a Mux account for upload, and the **email service** box has its words but no postman — the templates are written and the provider is not chosen. Not real at all: **file storage** (B5.5). Per-box detail is in §5; the tracker is [BACKEND_PLAN.md](../BACKEND_PLAN.md).
 
 ### 4.1 Context diagram — the system as one box
 
@@ -637,7 +637,7 @@ app/not-found.tsx      ← unknown URL → real HTTP 404
 
 ### 5.14 The backend plan (big ideas)
 
-**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, and the email templates (B6.2): see §5.26. B4 is complete; B5 is 1/6 and B6 is 1/6, both waiting on accounts and DNS rather than on code.
+**Partly built** — full tracker in [BACKEND_PLAN.md](../BACKEND_PLAN.md). Decisions **agreed 2026-11-24** (approval record in its §2a). The foundation (B0) is **🛠 Built** — see §5.15 — and so are the database (B1): see §5.1 and §5.16, authentication (B2): see §5.17, accounts & facilities (B3): see §5.18, the content editor with assignments (B4.1–B4.3): see §5.19, the scenario player (B4.4): see §5.20, progress (B4.5): see §5.21, the knowledge check (B4.6): see §5.22, the learner views and facility reports (B4.7): see §5.23, the platform view (B4.8): see §5.24, signed video playback (B5.3): see §5.25, the email templates (B6.2): see §5.26, and the public demo form (B6.3): see §5.27. B4 is complete; B5 is 1/6 and B6 is 2/6, both waiting on accounts and DNS rather than on code.
 
 **1. Modular monolith.** One deployable app (the Next.js app also serves the API), but inside it the code is split into clear layers:
 
@@ -1610,6 +1610,124 @@ do if it was unexpected, while the learner invite did. An administrator invitati
 unsolicited as a learner's, so the template gained the sentence rather than the test losing the
 assertion.
 
+### 5.27 The one endpoint anyone may call (B6.3) 🛠 Built
+
+Every other endpoint starts from a `RequestContext` — somebody signed in, with a role and a
+facility. The demo-request form starts from a stranger. That single difference drives most of
+what follows, and it is the best place in this project to study defending a public surface.
+
+#### Three defences, ordered by what they cost
+
+```
+honeypot    free              a hidden field no person fills in
+rate limit  one Postgres row  5 an hour per address and per IP
+Turnstile   a network call    so it goes last
+```
+
+The ordering is the design. A bot should be turned away before it reaches the database, and
+certainly before the server spends a round trip asking Cloudflare about it.
+
+#### Why a rejected request answers 202, like a successful one
+
+This is the part worth arguing with.
+
+A honeypot that announces itself has stopped working: whoever wrote the bot reads the error,
+removes the field, and tries again tomorrow. A `429` is worse — it tells a script exactly when
+to resume. So all three refusals are indistinguishable from success, and the only difference is
+that no row is written.
+
+**That costs something real**, and pretending otherwise would be dishonest: a person who is
+genuinely rate-limited believes their enquiry was sent when it was not. It is acceptable here
+because the limit is five an hour — nobody fills in a contact form six times by accident — and
+because the alternative hands spammers a progress bar.
+
+**Validation errors are reported honestly.** Those are the mistakes real people make, and
+silence would leave somebody staring at a form that swallowed their enquiry. The line between
+the two: *tell people about their own mistakes, tell bots nothing about yours.*
+
+#### The one that surprised me: `ON CONFLICT DO NOTHING` is a read
+
+The first design was, I thought, rather neat. The mock keeps one enquiry when the same person
+submits twice inside a minute, and the server has to agree. But "look for a recent one, then
+insert" needs a `SELECT` on `leads`, and an anonymous caller has none — `leads_select` requires a
+Super Admin, and widening it would hand every visitor a way to ask *"has this address enquired
+recently?"*
+
+So: derive the id from the address and the minute, and let the primary key absorb the clash.
+No read, no race, nothing to widen — the same move as B4.4's unique index.
+
+It failed immediately:
+
+```
+ERROR:  new row violates row-level security policy for table "leads"
+```
+
+Naming a policy that is `WITH CHECK (true)` and **cannot refuse anything**. The message is
+actively misleading. Two statements, run as `continuum_app` with no identity, settle it:
+
+```sql
+INSERT INTO leads (...) VALUES (...);                              -- INSERT 0 1
+INSERT INTO leads (...) VALUES (...) ON CONFLICT (id) DO NOTHING;  -- ERROR
+```
+
+`ON CONFLICT` has to **find** the conflicting row. That is a read, so it needs a SELECT policy,
+and Postgres reports the missing one as a `WITH CHECK` failure. Exactly the family of B3's
+`INSERT … RETURNING` discovery — and no amount of re-reading the policy would have found either.
+
+**The general lesson: under row-level security, ask of every statement "what does this need to
+read?" — not "what does it write?"** `RETURNING` reads. `ON CONFLICT` reads. An `UPDATE`'s
+`WHERE` reads. Each one has cost this project a bug.
+
+#### And then: a caught error still poisons its transaction
+
+The fix is to catch the unique violation instead. That alone is not enough, and the reason is a
+Postgres fundamental worth knowing cold:
+
+> A failed statement aborts its entire transaction. Every statement after it fails with
+> *"current transaction is aborted"* until rollback.
+
+The activity row is written in the **same** transaction as the lead, deliberately (B3.7). So
+catching the error would have left a poisoned transaction and turned every double-click into a
+500 — a bug strictly worse than the one being fixed.
+
+```ts
+await tx.transaction(async (inner) => {   // SAVEPOINT
+  await inner.insert(leads).values({ ... });
+});                                        // RELEASE, or ROLLBACK TO on failure
+```
+
+A nested transaction is a savepoint. The clash is contained, the outer transaction survives, and
+the repository reports `created: false` so the service knows to skip the feed line *and* the
+notification email. Verified under real concurrency: four simultaneous submissions produce one
+row, one feed line and one email.
+
+#### An asymmetry worth defending out loud
+
+Mail refuses when unconfigured (§5.26). Turnstile, unconfigured, **waves the request through**.
+Two similar-looking gaps, opposite decisions — so the reasoning has to be written down or it
+reads as inconsistency:
+
+| | Unconfigured mail | Unconfigured Turnstile |
+|---|---|---|
+| What breaks | an invitation nobody receives | a prospective client told the form is broken |
+| Who notices | an administrator, who can resend | nobody — the enquiry is simply lost |
+| Other defences | none | rate limit, honeypot, and a human reads every lead |
+| Decision | **refuse** | **allow, and log loudly** |
+
+Turnstile also fails **open** when Cloudflare is unreachable: a third party's outage should not
+take the client's contact form down with it. Both cases are logged, so neither is invisible —
+the rule from §5.26 holds, it is *silence* that is forbidden, not permissiveness.
+
+#### What the test suite got wrong first
+
+Sections E and F both reported zero rows while every request returned 202. The endpoint was
+right; my suite had spent the per-IP budget before reaching them — **because a validation failure
+consumes the quota too**, deliberately, or sending nonsense would be free.
+
+The suite now clears the bucket between sections and asserts the cap rather than tripping over
+it: seven attempts, five stored, five feed lines. A test that stumbles into a limit tells you
+less than one that measures it.
+
 ---
 
 ## 6. Trade-offs we made (and the alternatives)
@@ -1914,6 +2032,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 | 165 | 2026-12-18 | HLD | Delivery is a transport seam with `log` and `none`; the provider is one function added in B6.1 | BD9 picked the category but not the provider, and the sending domain needs the client's DNS. Almost nothing about "send an email" is provider-specific, so waiting would have idled the wording, the escaping and the failure policy — all testable now | Picking a provider unilaterally; waiting for B6.1 and writing templates against its SDK |
 | 166 | 2026-12-18 | LLD | The `log` transport **raises** outside local development instead of staying quiet | An invite link in a deployed log is a live credential. The rule existed as an `if` at each call site; inside the transport, a new call site cannot forget it | A per-call-site check (forgettable); logging a redacted line (still implies delivery happened) |
 | 167 | 2026-12-18 | LLD | A failed send is logged and swallowed; the request still succeeds | The transaction has already committed — the account, token and activity line exist. Rolling back would show "something went wrong" beside an account that may or may not exist. The remedy already ships: "Resend invite" (B3.5) | Failing the request (destroys a valid account); retry queue (B6.1 territory, and the button is simpler) |
+| 168 | 2026-12-18 | HLD | Every refusal on the public form answers 202, exactly like success; only validation errors are reported | A honeypot that announces itself stops working, and a 429 tells a script when to resume. Accepted cost: a genuinely rate-limited person believes their enquiry was sent — tolerable at five an hour, and the rule stays "tell people about their own mistakes, tell bots nothing about yours" | 429 with `Retry-After` (a progress bar for spammers); 400 on the honeypot (teaches the next bot) |
+| 169 | 2026-12-18 | LLD | Duplicate submissions are absorbed by a derived primary key and a **caught** unique violation inside a SAVEPOINT — not `ON CONFLICT DO NOTHING` | `ON CONFLICT` must find the conflicting row, so it is a read, and an anonymous caller has no SELECT policy; Postgres reports the missing one as a misleading WITH CHECK failure. And a caught error still aborts its transaction, which would have broken the activity row written alongside | `ON CONFLICT` (fails under RLS); widening `leads_select` (lets any visitor probe the table); a SECURITY DEFINER helper (more surface for one bit) |
+| 170 | 2026-12-18 | HLD | Turnstile is **skipped** when unconfigured and fails **open** on a Cloudflare outage — the opposite of mail's refusal | A refused email is an invitation nobody receives; a refused demo request is a prospective client told the form is broken. Two account-free defences remain, and a person reads every lead. Both cases are logged, so it is silence that is forbidden, not permissiveness | Refusing when unconfigured (loses real enquiries); failing closed on an outage (a third party can take the contact form down) |
+| 171 | 2026-12-18 | LLD | `withoutIdentity` is a named third database context, not a bare `db.transaction` in a service | The public form genuinely has no caller, and B1.3's policies already permit exactly this much. Naming it means `grep withoutIdentity` lists every place the app talks to the database as nobody — which should be one, and is worth noticing if it becomes two | Calling `db.transaction` directly (invisible to a grep); reusing `withAuthContext` (reserved for sign-in, and widens SELECTs it has no business widening) |
 
 ---
 
@@ -1921,6 +2043,10 @@ Each entry follows the **ADR** (Architecture Decision Record) format — a real 
 
 | Date | Lesson |
 |---|---|
+| 2026-12-18 | **Under row-level security, ask what a statement needs to READ, not what it writes.** `RETURNING` reads. `ON CONFLICT` reads — it has to find the conflicting row. An `UPDATE`'s `WHERE` reads. Each has now cost this project a bug, and in two of the three Postgres reported the missing SELECT policy as a *WITH CHECK* failure, naming a policy that was `WITH CHECK (true)` and could not refuse anything. The error message pointed away from the cause both times; only running the statement two ways against the real database settled it |
+| 2026-12-18 | **Catching a database error does not un-break the transaction.** A failed statement aborts its whole transaction in Postgres — everything after it fails with "current transaction is aborted". Swallowing a duplicate-key error without a SAVEPOINT would have turned every double-click into a 500, a worse bug than the one being fixed. A nested transaction is the savepoint |
+| 2026-12-18 | **When two similar gaps get opposite treatment, write down why or it reads as inconsistency.** Unconfigured mail refuses; unconfigured Turnstile waves requests through. The difference is what each failure costs the person on the other end — an invitation nobody receives, against a prospective client told the form is broken. The rule that actually holds across both: never fail *silently*. Permissiveness is sometimes right; silence never is |
+| 2026-12-18 | **A test that stumbles into a limit tells you less than one that measures it.** Two sections reported zero rows while every request returned 202 — my suite had spent the per-IP quota before reaching them, because validation failures consume it too. Clearing the bucket and asserting "seven attempts, five stored" turned an accidental failure into a real check of the thing it was supposed to be checking |
 | 2026-12-18 | **"We can't finish this yet" is usually a claim about one layer.** Email could not be *delivered* — no provider chosen, no DNS — and the instinct was to wait. But the wording, the escaping, the link lifetimes and the failure policy are none of them provider-specific; the provider turned out to occupy one slot in one `switch`. Asking "which layer is actually blocked?" converted a blocked phase into one task done and one task honestly waiting |
 | 2026-12-18 | **Distinguish "this step failed" from "the user is stuck".** A send failure after a committed transaction is not worth destroying a valid account over — the administrator can press *Resend invite*, which already existed. But a *silent* failure is intolerable, because nobody learns anything. The pair of rules that follows: never swallow quietly, and never roll back something the person can recover from with a button |
 | 2026-12-18 | **A guard at every call site is a guard you will forget once.** "Never log an invite link outside local" was an `if` repeated in eight route handlers. Moving it inside the transport made it impossible for a ninth to miss — and turned an invariant that lived in reviewers' heads into one a test can assert |

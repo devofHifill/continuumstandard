@@ -161,3 +161,24 @@ export const mailEnvSchema = z.object({
 });
 
 export type MailEnv = z.infer<typeof mailEnvSchema>;
+
+/**
+ * Bot and abuse protection (B6.3, decision BD13).
+ *
+ * Optional, and unlike mail a missing value does **not** stop the endpoint working — see the
+ * reasoning in `server/security/turnstile.ts`. The short version: a refused invitation is an
+ * email nobody gets, while a refused demo request is a prospective client told the form is
+ * broken, and the rate limit and honeypot need no account at all.
+ */
+export const securityEnvSchema = z.object({
+  /**
+   * Turnstile's **secret** key, the server half. The widget's site key is public and belongs in
+   * a NEXT_PUBLIC_ variable when the form is wired up (B7).
+   *
+   * When this is set, verification is enforced: a request with no token is refused, because a
+   * configured check that waves missing tokens through is not a check.
+   */
+  TURNSTILE_SECRET_KEY: z.string().trim().min(1).optional(),
+});
+
+export type SecurityEnv = z.infer<typeof securityEnvSchema>;

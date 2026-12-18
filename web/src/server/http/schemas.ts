@@ -280,3 +280,32 @@ export const activityFilterSchema = z.object({
   type: z.enum(activityTypeEnum.enumValues, { message: "That isn't an activity type." }).optional(),
   limit: z.coerce.number().int().positive().max(200).optional(),
 });
+
+/**
+ * The public demo-request form (B6.3).
+ *
+ * Shape only. The *rules* — what counts as a name, which fields are required, how long each may
+ * be — live in `lib/leads.ts` and are applied by the service, so an author reads one sentence
+ * whether it came from the form, the mock or the API. B4.1 learned this the hard way: Zod
+ * carrying `min(1)` on a pass mark produced "Too small: expected number to be >=1" in place of
+ * the sentence somebody had written for exactly that case.
+ *
+ * The caps here are therefore deliberately *looser* than the real ones — they exist to stop a
+ * megabyte of JSON being parsed, not to tell anyone what is wrong.
+ *
+ * `website` is the honeypot: a field no person sees and no person fills in. Named innocuously
+ * on purpose, since a bot that reads field names should find it tempting.
+ */
+export const demoRequestSchema = z.object({
+  name: z.string().max(4000).optional(),
+  organization: z.string().max(4000).optional(),
+  email: z.string().max(4000).optional(),
+  phone: z.string().max(4000).optional(),
+  facilities: z.string().max(4000).optional(),
+  message: z.string().max(20_000).optional(),
+  source: z.string().max(4000).optional(),
+  /** Cloudflare Turnstile's token, as the widget names it. */
+  "cf-turnstile-response": z.string().max(4000).optional(),
+  /** The honeypot. Anything here means a bot filled it in. */
+  website: z.string().max(4000).optional(),
+});

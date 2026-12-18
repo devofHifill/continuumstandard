@@ -206,6 +206,27 @@ What this means for the frontend: **nothing changes.** No component, prop or con
 
 Still to come: direct upload from the editor and duration read from Mux (B5.1–B5.2), which need a Mux account. Until then an author can paste a playback id from Mux's dashboard.
 
+## 5b. The demo-request form (B6.3)
+
+`POST /api/v1/demo-requests` replaces the mock's `submitDemoRequest`, and the contract is
+unchanged: the same three required fields, the same sentences, no body in the response.
+
+What the frontend should know when it wires the real form up in B7:
+
+- **Every refusal answers 202, exactly like success.** The honeypot and the rate limit are
+  deliberately indistinguishable from a successful submission — a honeypot that announces
+  itself stops working, and a 429 tells a script when to resume. So *do not* try to show the
+  visitor anything different: there is nothing different to show.
+- **Validation errors are honest**, and arrive as 422 with all the problems in one message.
+  Those are the mistakes real people make.
+- **Send the honeypot field as `website`.** The site already has one; this is the name the
+  server checks. Anything non-empty in it means no row is written.
+- **Turnstile's token goes in `cf-turnstile-response`**, the name the widget uses. It is
+  verified only when the server has a secret key configured; until then the field may be
+  omitted. The widget's *site* key is public and belongs in a `NEXT_PUBLIC_` variable.
+- **The same address submitting twice within a minute produces one lead**, one feed line and
+  one notification email, whatever the form does about double-clicks.
+
 ## 5a. Email (B6.2)
 
 Four templates live in `web/src/server/mail/templates.ts` — learner invite, admin invite,
