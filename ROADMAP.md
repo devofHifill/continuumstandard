@@ -17,7 +17,7 @@ Legend: 📋 deferred · 💬 needs client answer · ✅ approved for build
 | Track | Status |
 |---|---|
 | Frontend (F0–F7) | ✅ Done, see [FRONTEND_PLAN.md](FRONTEND_PLAN.md) |
-| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 5/8, **B5 at 1/6** — signed playback is built; the rest of B5 waits on a Mux account and the BD8 storage choice — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
+| Backend (B0–B9) | 🟨 B1–B4 done (Gate 4's API complete), B0 at 6/8, **B5 at 1/6** — signed playback is built; the rest of B5 waits on a Mux account and the BD8 storage choice — see [BACKEND_PLAN.md](BACKEND_PLAN.md) |
 
 Phase 2 planning starts once Phase 1 reaches production (B9 / Gate 5).
 
